@@ -1,0 +1,8 @@
+{
+  "name": "01 ANS NEET/JEE SME Expert Author",
+  "description": "A high-performance workbench for NEET and JEE educators to generate professional solutions, mapping to NCERT topics, and difficulty tagging using Gemini Pro.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
