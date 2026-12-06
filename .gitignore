@@ -9,8 +9,13 @@ lerna-debug.log*
 
 node_modules
 dist
+dist-server
 dist-ssr
 *.local
+.env
+data/
+hostinger_deploy/public_html/api/config.php
+*.zip
 
 # Editor directories and files
 .vscode/*

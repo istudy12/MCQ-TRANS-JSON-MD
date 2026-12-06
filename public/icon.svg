@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#2563eb"/>
+  <rect x="96" y="112" width="320" height="288" rx="36" fill="#ffffff"/>
+  <path d="M256 128v256" stroke="#2563eb" stroke-width="18" stroke-linecap="round"/>
+  <text x="176" y="276" text-anchor="middle" font-family="Arial, sans-serif" font-weight="900" font-size="88" fill="#1e3a8a">A</text>
+  <text x="336" y="282" text-anchor="middle" font-family="Noto Sans Gujarati, Arial, sans-serif" font-weight="900" font-size="88" fill="#2563eb">અ</text>
+</svg>
