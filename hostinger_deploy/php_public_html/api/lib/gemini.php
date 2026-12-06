@@ -1,0 +1,367 @@
+<?php
+declare(strict_types=1);
+
+function gemini_http_request(string $url, string $method = 'GET', ?array $payload = null, int $timeoutSec = 60): array
+{
+    if (!function_exists('curl_init')) {
+        throw new RuntimeException('PHP cURL extension is required for Gemini API calls.');
+    }
+
+    $ch = curl_init($url);
+    $headers = ['Content-Type: application/json'];
+    $opts = [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT => $timeoutSec,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_HTTPHEADER => $headers,
+        CURLOPT_SSL_VERIFYPEER => true,
+    ];
+    if ($method === 'POST') {
+        $opts[CURLOPT_POST] = true;
+        $opts[CURLOPT_POSTFIELDS] = json_encode($payload ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    curl_setopt_array($ch, $opts);
+    $body = curl_exec($ch);
+    $err = curl_error($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($body === false) {
+        throw new RuntimeException('Gemini network error: ' . ($err ?: 'unknown cURL error'));
+    }
+
+    $decoded = json_decode($body, true);
+    if ($code >= 400) {
+        $msg = is_array($decoded) && isset($decoded['error']['message'])
+            ? (string)$decoded['error']['message']
+            : "Gemini HTTP {$code}";
+        throw new RuntimeException($msg, $code);
+    }
+
+    return is_array($decoded) ? $decoded : [];
+}
+
+function gemini_list_models(string $apiKey): array
+{
+    $url = 'https://generativelanguage.googleapis.com/v1beta/models?key=' . urlencode($apiKey);
+    $resp = gemini_http_request($url, 'GET', null, 20);
+    $models = [];
+    foreach (($resp['models'] ?? []) as $m) {
+        $methods = $m['supportedGenerationMethods'] ?? [];
+        $name = str_replace('models/', '', (string)($m['name'] ?? ''));
+        if ($name !== '' && in_array('generateContent', $methods, true) && str_contains($name, 'gemini')) {
+            $models[] = $name;
+        }
+    }
+    return !empty($models) ? array_values(array_unique($models)) : PREFERRED_MODEL_ORDER;
+}
+
+function gemini_generate_smart(
+    PDO $pdo,
+    string $preferredModel,
+    string $prompt,
+    string $systemInstruction = '',
+    bool $jsonOutput = false,
+    ?string $overrideApiKey = null
+): array {
+    $apiKey = trim((string)($overrideApiKey ?? get_effective_api_key($pdo)));
+    if ($apiKey === '') {
+        throw new RuntimeException('Gemini API key is not configured. Open Settings and paste your GEMINI_API_KEY.');
+    }
+
+    $candidates = array_values(array_unique(array_filter(array_merge(
+        [$preferredModel, get_setting($pdo, 'default_model', DEFAULT_TRANSLATION_MODEL)],
+        PREFERRED_MODEL_ORDER
+    ))));
+
+    $lastError = null;
+    foreach ($candidates as $modelName) {
+        $url = sprintf(
+            'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s',
+            rawurlencode($modelName),
+            urlencode($apiKey)
+        );
+        $body = [
+            'contents' => [
+                [
+                    'role' => 'user',
+                    'parts' => [['text' => $prompt]],
+                ],
+            ],
+            'generationConfig' => [
+                'temperature' => 0.2,
+            ],
+        ];
+        if ($systemInstruction !== '') {
+            $body['systemInstruction'] = [
+                'parts' => [['text' => $systemInstruction]],
+            ];
+        }
+        if ($jsonOutput) {
+            $body['generationConfig']['responseMimeType'] = 'application/json';
+        }
+
+        try {
+            $resp = gemini_http_request($url, 'POST', $body, 90);
+            $text = '';
+            $parts = $resp['candidates'][0]['content']['parts'] ?? [];
+            foreach ($parts as $p) {
+                if (isset($p['text'])) {
+                    $text .= (string)$p['text'];
+                }
+            }
+            if ($text !== '') {
+                return ['text' => $text, 'modelUsed' => $modelName];
+            }
+        } catch (Throwable $e) {
+            $lastError = $e;
+            $code = (int)$e->getCode();
+            $msg = strtolower($e->getMessage());
+            $retryable = ($code === 404 || $code === 429 || str_contains($msg, 'not found') || str_contains($msg, 'quota'));
+            if (!$retryable) {
+                throw $e;
+            }
+        }
+    }
+
+    throw $lastError ?? new RuntimeException('All Gemini model candidates failed.');
+}
+
+function sme_system_instruction(): string
+{
+    return 'You are a senior Subject Matter Expert (SME) for NCERT, NEET, and JEE Physics, Chemistry, Biology, and Mathematics. '
+        . 'Always return accurate step-by-step academic explanations in clean MathJax LaTeX ($...$, $$...$$, $\\ce{...}$ for chemical equations), '
+        . 'ensure all subscripts/superscripts use curly braces ($10^{-4}$), use <br> for step line breaks, and adhere strictly to requested JSON formatting.';
+}
+
+function translate_text_hybrid(
+    PDO $pdo,
+    string $text,
+    string $direction,
+    string $subject = 'GENERAL',
+    string $model = DEFAULT_TRANSLATION_MODEL,
+    bool $bypassCache = false
+): array {
+    $start = microtime(true);
+    $cleanText = sanitize_mathjax_text($text);
+    $upperSubject = strtoupper(trim($subject)) ?: 'GENERAL';
+    $matchedGlossary = match_glossary_terms($pdo, $cleanText, $direction, $upperSubject, 25);
+
+    // 1. Exact glossary shortcut for single terms / short phrases
+    if (!$bypassCache) {
+        $norm = $direction === 'gu-to-en' ? normalize_gu_key($cleanText) : normalize_en_key($cleanText);
+        foreach ($matchedGlossary as $term) {
+            $tNorm = $direction === 'gu-to-en' ? normalize_gu_key($term['gujarati_term']) : normalize_en_key($term['english_term']);
+            if ($tNorm === $norm) {
+                $pdo->prepare('UPDATE glossary_terms SET hit_count = hit_count + 1 WHERE id = ?')->execute([$term['id']]);
+                return [
+                    'sourceText' => $cleanText,
+                    'translatedText' => $direction === 'gu-to-en' ? $term['english_term'] : $term['gujarati_term'],
+                    'direction' => $direction,
+                    'subject' => $upperSubject,
+                    'provider' => 'local-glossary',
+                    'model' => 'ncert-glossary',
+                    'elapsedMs' => (int)round((microtime(true) - $start) * 1000),
+                    'cacheHit' => true,
+                    'matchedGlossary' => $matchedGlossary,
+                    'extractedTerms' => [],
+                ];
+            }
+        }
+
+        // 2. Local MySQL translation memory cache
+        $cacheKey = hash('sha256', $direction . '::' . $upperSubject . '::' . normalize_en_key($cleanText));
+        $memStmt = $pdo->prepare('SELECT * FROM translation_memory WHERE cache_key = ? LIMIT 1');
+        $memStmt->execute([$cacheKey]);
+        $memRow = $memStmt->fetch();
+        if ($memRow) {
+            $pdo->prepare('UPDATE translation_memory SET hit_count = hit_count + 1 WHERE id = ?')->execute([$memRow['id']]);
+            return [
+                'sourceText' => $cleanText,
+                'translatedText' => sanitize_mathjax_text((string)$memRow['translated_text']),
+                'direction' => $direction,
+                'subject' => $upperSubject,
+                'provider' => 'local-memory',
+                'model' => (string)$memRow['model'],
+                'elapsedMs' => (int)round((microtime(true) - $start) * 1000),
+                'cacheHit' => true,
+                'matchedGlossary' => $matchedGlossary,
+                'extractedTerms' => [],
+                'memoryId' => (int)$memRow['id'],
+            ];
+        }
+    }
+
+    // 3. Cloud Gemini API translation with NCERT glossary grounding
+    $glossaryHints = '';
+    if (!empty($matchedGlossary)) {
+        $pairs = array_map(
+            static fn(array $g): string => $g['english_term'] . ' = ' . $g['gujarati_term'],
+            array_slice($matchedGlossary, 0, 20)
+        );
+        $glossaryHints = "\nUse these verified NCERT terminology mappings strictly:\n- " . implode("\n- ", $pairs) . "\n";
+    }
+
+    $dirDesc = $direction === 'gu-to-en'
+        ? 'Gujarati to academic English (NCERT standard)'
+        : 'English to standard Gujarati (NCERT textbook medium)';
+
+    $prompt = "Translate the following {$upperSubject} academic text from {$dirDesc}.\n"
+        . "Preserve ALL LaTeX ($...$, $$...$$, \\ce{...}), HTML tags (<br>), numbers, units, and markdown structure verbatim.\n"
+        . $glossaryHints
+        . "Return JSON object strictly with keys: {\"translatedText\": string, \"extractedTerms\": [{\"english\": string, \"gujarati\": string}]}.\n\n"
+        . "Text:\n" . $cleanText;
+
+    $aiRes = gemini_generate_smart($pdo, $model, $prompt, sme_system_instruction(), true);
+    $parsed = safe_json_decode_with_latex_repair($aiRes['text']);
+    $translated = sanitize_mathjax_text((string)($parsed['translatedText'] ?? ''));
+    if ($translated === '') {
+        throw new RuntimeException('Gemini returned empty translation output.');
+    }
+
+    $extracted = [];
+    foreach (($parsed['extractedTerms'] ?? []) as $pair) {
+        if (!empty($pair['english']) && !empty($pair['gujarati'])) {
+            $extracted[] = [
+                'english' => (string)$pair['english'],
+                'gujarati' => (string)$pair['gujarati'],
+            ];
+            upsert_glossary_term($pdo, [
+                'english_term' => (string)$pair['english'],
+                'gujarati_term' => (string)$pair['gujarati'],
+                'subject' => $upperSubject,
+                'verified' => false,
+            ]);
+        }
+    }
+
+    $cacheKey = hash('sha256', $direction . '::' . $upperSubject . '::' . normalize_en_key($cleanText));
+    $memUpsert = $pdo->prepare(
+        'INSERT INTO translation_memory (cache_key, direction, subject, source_text, translated_text, provider, model)
+         VALUES (?, ?, ?, ?, ?, "gemini-api", ?)
+         ON DUPLICATE KEY UPDATE translated_text = VALUES(translated_text), model = VALUES(model)'
+    );
+    $memUpsert->execute([$cacheKey, $direction, $upperSubject, $cleanText, $translated, $aiRes['modelUsed']]);
+    $memId = (int)$pdo->lastInsertId();
+
+    return [
+        'sourceText' => $cleanText,
+        'translatedText' => $translated,
+        'direction' => $direction,
+        'subject' => $upperSubject,
+        'provider' => 'gemini-api',
+        'model' => $aiRes['modelUsed'],
+        'elapsedMs' => (int)round((microtime(true) - $start) * 1000),
+        'cacheHit' => false,
+        'matchedGlossary' => $matchedGlossary,
+        'extractedTerms' => $extracted,
+        'memoryId' => $memId > 0 ? $memId : null,
+    ];
+}
+
+function translate_mcq_question(
+    PDO $pdo,
+    array $q,
+    string $direction,
+    string $subject,
+    string $model,
+    bool $bypassCache = false
+): array {
+    $sourceFields = [
+        'question' => (string)($q['question'] ?? ''),
+        'option1' => (string)($q['option1'] ?? ''),
+        'option2' => (string)($q['option2'] ?? ''),
+        'option3' => (string)($q['option3'] ?? ''),
+        'option4' => (string)($q['option4'] ?? ''),
+        'Explanation' => (string)($q['Explanation'] ?? ''),
+        'chapter' => (string)($q['chapter'] ?? ''),
+        'subtopic' => (string)($q['subtopic'] ?? ''),
+    ];
+
+    $matchedGlossary = match_glossary_terms($pdo, implode(' ', $sourceFields), $direction, $subject, 25);
+    $glossaryHints = '';
+    if (!empty($matchedGlossary)) {
+        $pairs = array_map(
+            static fn(array $g): string => $g['english_term'] . ' = ' . $g['gujarati_term'],
+            array_slice($matchedGlossary, 0, 20)
+        );
+        $glossaryHints = "\nVerified NCERT glossary:\n- " . implode("\n- ", $pairs) . "\n";
+    }
+
+    $dirDesc = $direction === 'gu-to-en'
+        ? 'Gujarati to NCERT academic English'
+        : 'English to NCERT academic Gujarati';
+
+    $prompt = "Translate all fields of this NEET/JEE/NCERT MCQ JSON from {$dirDesc}.\n"
+        . "Preserve ALL LaTeX ($...$, \\ce{...}), braces in subscripts ($10^{-4}$), and <br> tags.\n"
+        . $glossaryHints
+        . "Return JSON object strictly with keys: question, option1, option2, option3, option4, Explanation, chapter, subtopic.\n\n"
+        . json_encode($sourceFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+    $aiRes = gemini_generate_smart($pdo, $model, $prompt, sme_system_instruction(), true);
+    $parsed = safe_json_decode_with_latex_repair($aiRes['text']);
+
+    $translated = $q;
+    foreach (['question', 'option1', 'option2', 'option3', 'option4', 'Explanation', 'chapter', 'subtopic'] as $k) {
+        if (isset($parsed[$k]) && is_string($parsed[$k]) && trim($parsed[$k]) !== '') {
+            $translated[$k] = sanitize_mathjax_text($parsed[$k]);
+        }
+    }
+    $translated['medium'] = $direction === 'gu-to-en' ? 'English' : 'ગુજરાતી';
+    $translated['provider'] = 'gemini-api';
+    $translated['model'] = $aiRes['modelUsed'];
+    $translated['cacheHit'] = false;
+
+    return $translated;
+}
+
+function solve_markdown_questions(
+    PDO $pdo,
+    string $markdownContent,
+    string $solverModel,
+    string $targetMedium = 'auto',
+    string $fallbackChapter = 'NEET/JEE Chapter Analysis'
+): array {
+    $languageRule = match ($targetMedium) {
+        'English' => '5. Write question, options, and Explanation in academic English (medium: "English").',
+        'ગુજરાતી' => '5. Write question, options, and Explanation in standard NCERT Gujarati (medium: "ગુજરાતી").',
+        default => '5. Solution language must match question language (set medium to "English" or "ગુજરાતી").',
+    };
+
+    $prompt = "Analyze this NCERT/NEET/JEE content and provide full solutions with options in JSON.\n"
+        . "1. Replace ALL instances of '\\myline' or '\\mc' with '$\\underline{\\quad\\quad}$'.\n"
+        . "2. Format Angstrom symbols as '$\\AA$'.\n"
+        . "3. STRICTLY ensure all LaTeX subscripts/superscripts use curly braces (e.g., $10^{-4}$).\n"
+        . "4. Wrap chemical formulas in '$\\ce{...}$'.\n"
+        . "{$languageRule}\n"
+        . "6. Provide option1, option2, option3, option4 separately, and set Answer to \"1\", \"2\", \"3\", or \"4\".\n"
+        . "7. Detail step-by-step NCERT logic in Explanation with <br> line breaks.\n"
+        . "Return JSON object: {\"chapterName\": string, \"questions\": [{question, option1, option2, option3, option4, Answer, Explanation, course, subjectname, chapter, practice, subtopic, medium, difficulty, category, question_type, marks}]}.\n\n"
+        . "Content:\n\n" . $markdownContent;
+
+    $aiRes = gemini_generate_smart($pdo, $solverModel, $prompt, sme_system_instruction(), true);
+    $parsed = safe_json_decode_with_latex_repair($aiRes['text']);
+
+    $chap = (string)($parsed['chapterName'] ?? $fallbackChapter);
+    $rawQs = $parsed['questions'] ?? [];
+    if (!is_array($rawQs) && is_array($parsed) && array_is_list($parsed)) {
+        $rawQs = $parsed;
+    }
+
+    $normalized = [];
+    foreach ($rawQs as $idx => $q) {
+        if (is_array($q)) {
+            $rec = normalize_question_record($q, $idx, $chap);
+            $rec['provider'] = 'gemini-api';
+            $rec['model'] = $aiRes['modelUsed'];
+            $normalized[] = $rec;
+        }
+    }
+
+    return [
+        'chapterName' => $chap,
+        'questions' => $normalized,
+        'modelUsed' => $aiRes['modelUsed'],
+    ];
+}

@@ -15,6 +15,7 @@ dist-ssr
 .env
 data/
 hostinger_deploy/public_html/api/config.php
+hostinger_deploy/php_public_html/api/config.php
 *.zip
 
 # Editor directories and files
