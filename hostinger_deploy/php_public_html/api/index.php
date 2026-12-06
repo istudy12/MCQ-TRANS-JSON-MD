@@ -7,6 +7,15 @@ require_once __DIR__ . '/lib/gemini.php';
 
 @set_time_limit(120);
 
+set_exception_handler(static function (Throwable $e): void {
+    $code = (int)$e->getCode();
+    $status = ($code >= 400 && $code < 500) ? $code : 500;
+    if (str_contains($e->getMessage(), 'Gemini API key is not configured')) {
+        $status = 400;
+    }
+    json_out(['error' => $e->getMessage()], $status);
+});
+
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 $rawUri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $path = preg_replace('#^/api#', '', $rawUri) ?: '/';
@@ -472,12 +481,14 @@ if ($method === 'POST' && $path === '/translate/batch') {
 
 if ($method === 'POST' && $path === '/translate/document') {
     require_permission($pdo, 'canRunAi');
-    $start = microtime(true);
     $in = json_input();
     $content = (string)($in['content'] ?? '');
     $fileName = (string)($in['fileName'] ?? 'document.md');
     if (trim($content) === '') {
         fail_out('Uploaded file content is empty.', 400);
+    }
+    if (get_effective_api_key($pdo) === '') {
+        fail_out("Gemini API key is not configured. Click 'Setup API' or open Admin & Settings to save your GEMINI_API_KEY.", 400);
     }
     $direction = (string)($in['direction'] ?? 'auto');
     if ($direction === 'auto') {
@@ -487,16 +498,16 @@ if ($method === 'POST' && $path === '/translate/document') {
     $model = (string)($in['model'] ?? DEFAULT_TRANSLATION_MODEL);
     $isJson = str_ends_with(strtolower($fileName), '.json') || ($in['fileType'] ?? '') === 'json';
 
-    $res = translate_text_hybrid($pdo, $content, $direction, $subject, $model, !empty($in['bypassCache']));
+    $res = gemini_translate_document_chunked($pdo, $content, $direction, $subject, $model, !empty($in['bypassCache']));
     json_out([
         'fileName' => $fileName,
         'fileType' => $isJson ? 'json' : 'md',
         'isMcqJson' => false,
         'direction' => $direction,
-        'translatedContent' => $res['translatedText'],
-        'totalBlocks' => 1,
-        'cacheHits' => $res['cacheHit'] ? 1 : 0,
-        'elapsedMs' => (int)round((microtime(true) - $start) * 1000),
+        'translatedContent' => $res['translatedContent'],
+        'totalBlocks' => $res['totalBlocks'],
+        'cacheHits' => $res['cacheHits'],
+        'elapsedMs' => $res['elapsedMs'],
     ]);
 }
 
@@ -795,6 +806,9 @@ if ($method === 'POST' && $path === '/batches/start') {
     if ($total === 0) {
         fail_out('No MCQs or content blocks detected in uploaded file.', 400);
     }
+    if (get_effective_api_key($pdo) === '') {
+        fail_out("Gemini API key is not configured. Click 'Setup API' or open Admin & Settings to save your GEMINI_API_KEY.", 400);
+    }
 
     $initialPayload = [
         'fileName' => $fileName,
@@ -968,6 +982,9 @@ if (preg_match('#^/batches/(\d+)/pause$#', $path, $m) && $method === 'POST') {
 
 if (preg_match('#^/batches/(\d+)/resume$#', $path, $m) && $method === 'POST') {
     require_permission($pdo, 'canRunAi');
+    if (get_effective_api_key($pdo) === '') {
+        fail_out("Gemini API key is not configured. Click 'Setup API' or open Admin & Settings to save your GEMINI_API_KEY.", 400);
+    }
     $bid = (int)$m[1];
     $pdo->prepare('UPDATE mcq_batches SET status = "running", error_msg = "" WHERE id = ?')->execute([$bid]);
     json_out(['status' => 'running', 'batchId' => $bid]);

@@ -103,7 +103,7 @@ function gemini_generate_smart(
         }
 
         try {
-            $resp = gemini_http_request($url, 'POST', $body, 90);
+            $resp = gemini_http_request($url, 'POST', $body, 45);
             $text = '';
             $parts = $resp['candidates'][0]['content']['parts'] ?? [];
             foreach ($parts as $p) {
@@ -363,5 +363,224 @@ function solve_markdown_questions(
         'chapterName' => $chap,
         'questions' => $normalized,
         'modelUsed' => $aiRes['modelUsed'],
+    ];
+}
+
+function group_segments_into_chunks(array $segments, int $maxChars = 5500): array
+{
+    $chunks = [];
+    $buf = '';
+    foreach ($segments as $seg) {
+        $segStr = trim((string)$seg);
+        if ($segStr === '') {
+            continue;
+        }
+        if ($buf !== '' && (mb_strlen($buf, 'UTF-8') + mb_strlen($segStr, 'UTF-8') + 2) > $maxChars) {
+            $chunks[] = $buf;
+            $buf = $segStr;
+        } else {
+            $buf = $buf === '' ? $segStr : ($buf . "\n\n" . $segStr);
+        }
+    }
+    if ($buf !== '') {
+        $chunks[] = $buf;
+    }
+    return $chunks;
+}
+
+function gemini_resolve_working_model(PDO $pdo, string $preferredModel, string $apiKey): string
+{
+    $cached = get_setting($pdo, 'available_models', '');
+    $available = $cached !== '' ? json_decode($cached, true) : [];
+    if (is_array($available) && !empty($available)) {
+        if (in_array($preferredModel, $available, true)) {
+            return $preferredModel;
+        }
+        foreach (PREFERRED_MODEL_ORDER as $cand) {
+            if (in_array($cand, $available, true)) {
+                return $cand;
+            }
+        }
+        return (string)$available[0];
+    }
+
+    // Probe listModels once and cache it so chunk waves don't fail on 404 preview names
+    try {
+        $discovered = gemini_list_models($apiKey);
+        if (!empty($discovered)) {
+            set_setting($pdo, 'available_models', json_encode($discovered));
+            if (in_array($preferredModel, $discovered, true)) {
+                return $preferredModel;
+            }
+            foreach (PREFERRED_MODEL_ORDER as $cand) {
+                if (in_array($cand, $discovered, true)) {
+                    return $cand;
+                }
+            }
+            return (string)$discovered[0];
+        }
+    } catch (Throwable $e) {
+        // Fallback cleanly to standard stable model if list probe fails
+    }
+
+    return $preferredModel !== '' ? $preferredModel : 'gemini-2.5-flash';
+}
+
+function gemini_translate_document_chunked(
+    PDO $pdo,
+    string $content,
+    string $direction,
+    string $subject = 'GENERAL',
+    string $model = DEFAULT_TRANSLATION_MODEL,
+    bool $bypassCache = false
+): array {
+    $start = microtime(true);
+    $apiKey = get_effective_api_key($pdo);
+    if ($apiKey === '') {
+        throw new RuntimeException("Gemini API key is not configured. Click 'Setup API' or open Admin & Settings to save your GEMINI_API_KEY.");
+    }
+
+    $upperSubject = strtoupper(trim($subject)) ?: 'GENERAL';
+    $segments = split_markdown_into_segments($content);
+    $chunks = count($segments) > 1 ? group_segments_into_chunks($segments, 8000) : [trim($content)];
+    $totalBlocks = count($chunks);
+
+    if ($totalBlocks <= 1) {
+        $single = translate_text_hybrid($pdo, $content, $direction, $upperSubject, $model, $bypassCache);
+        return [
+            'translatedContent' => $single['translatedText'],
+            'totalBlocks' => 1,
+            'cacheHits' => $single['cacheHit'] ? 1 : 0,
+            'elapsedMs' => (int)round((microtime(true) - $start) * 1000),
+        ];
+    }
+
+    $workingModel = gemini_resolve_working_model($pdo, $model, $apiKey);
+    $dirDesc = $direction === 'gu-to-en'
+        ? 'Gujarati to academic English (NCERT standard)'
+        : 'English to standard Gujarati (NCERT textbook medium)';
+
+    $results = array_fill(0, $totalBlocks, '');
+    $pendingIndices = [];
+    $cacheHits = 0;
+
+    foreach ($chunks as $idx => $chunkText) {
+        $cleanChunk = sanitize_mathjax_text($chunkText);
+        $cacheKey = hash('sha256', $direction . '::' . $upperSubject . '::' . normalize_en_key($cleanChunk));
+        if (!$bypassCache) {
+            $stmt = $pdo->prepare('SELECT id, translated_text FROM translation_memory WHERE cache_key = ? LIMIT 1');
+            $stmt->execute([$cacheKey]);
+            $row = $stmt->fetch();
+            if ($row) {
+                $pdo->prepare('UPDATE translation_memory SET hit_count = hit_count + 1 WHERE id = ?')->execute([$row['id']]);
+                $results[$idx] = sanitize_mathjax_text((string)$row['translated_text']);
+                $cacheHits++;
+                continue;
+            }
+        }
+        $pendingIndices[] = $idx;
+    }
+
+    // Run pending chunks in parallel curl_multi waves of 6 so large 100KB .md files finish in ~10-15s without proxy timeout
+    $waves = array_chunk($pendingIndices, 6);
+    $endpoint = sprintf(
+        'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s',
+        rawurlencode($workingModel),
+        urlencode($apiKey)
+    );
+
+    foreach ($waves as $wave) {
+        $mh = curl_multi_init();
+        $handles = [];
+
+        foreach ($wave as $idx) {
+            $chunkText = sanitize_mathjax_text($chunks[$idx]);
+            $glossary = match_glossary_terms($pdo, $chunkText, $direction, $upperSubject, 20);
+            $hints = '';
+            if (!empty($glossary)) {
+                $pairs = array_map(static fn(array $g): string => $g['english_term'] . ' = ' . $g['gujarati_term'], $glossary);
+                $hints = "\nVerified NCERT glossary:\n- " . implode("\n- ", $pairs) . "\n";
+            }
+
+            $prompt = "Translate the following {$upperSubject} markdown block from {$dirDesc}.\n"
+                . "Return ONLY the translated markdown text (no code fences, no commentary). "
+                . "Preserve ALL question numbering, options (1)-(4), LaTeX ($...$, \\(...\\), \\ce{...}), braces ($10^{-4}$), and HTML tags (<br>, &nbsp;) verbatim.\n"
+                . $hints
+                . "\nMarkdown:\n" . $chunkText;
+
+            $payload = [
+                'contents' => [['role' => 'user', 'parts' => [['text' => $prompt]]]],
+                'systemInstruction' => ['parts' => [['text' => sme_system_instruction()]]],
+                'generationConfig' => ['temperature' => 0.15],
+            ];
+
+            $ch = curl_init($endpoint);
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_POST => true,
+                CURLOPT_TIMEOUT => 45,
+                CURLOPT_CONNECTTIMEOUT => 12,
+                CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+                CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                CURLOPT_SSL_VERIFYPEER => true,
+            ]);
+            curl_multi_add_handle($mh, $ch);
+            $handles[$idx] = $ch;
+        }
+
+        do {
+            $status = curl_multi_exec($mh, $running);
+            if ($running) {
+                curl_multi_select($mh, 1.0);
+            }
+        } while ($running > 0 && $status === CURLM_OK);
+
+        foreach ($handles as $idx => $ch) {
+            $body = curl_multi_getcontent($ch);
+            $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $err = curl_error($ch);
+            curl_multi_remove_handle($mh, $ch);
+            curl_close($ch);
+
+            if ($body === false || $body === '') {
+                curl_multi_close($mh);
+                throw new RuntimeException('Gemini request failed on block ' . ($idx + 1) . ': ' . ($err ?: 'empty response'));
+            }
+            $decoded = json_decode($body, true);
+            if ($code >= 400) {
+                curl_multi_close($mh);
+                $msg = $decoded['error']['message'] ?? "Gemini HTTP {$code}";
+                throw new RuntimeException((string)$msg, $code);
+            }
+            $text = '';
+            foreach (($decoded['candidates'][0]['content']['parts'] ?? []) as $p) {
+                if (isset($p['text'])) {
+                    $text .= (string)$p['text'];
+                }
+            }
+            $translated = sanitize_mathjax_text(trim($text));
+            if ($translated === '') {
+                $translated = sanitize_mathjax_text($chunks[$idx]);
+            }
+            $results[$idx] = $translated;
+
+            $cleanSrc = sanitize_mathjax_text($chunks[$idx]);
+            $cacheKey = hash('sha256', $direction . '::' . $upperSubject . '::' . normalize_en_key($cleanSrc));
+            $memUpsert = $pdo->prepare(
+                'INSERT INTO translation_memory (cache_key, direction, subject, source_text, translated_text, provider, model)
+                 VALUES (?, ?, ?, ?, ?, "gemini-api", ?)
+                 ON DUPLICATE KEY UPDATE translated_text = VALUES(translated_text), model = VALUES(model)'
+            );
+            $memUpsert->execute([$cacheKey, $direction, $upperSubject, $cleanSrc, $translated, $workingModel]);
+        }
+
+        curl_multi_close($mh);
+    }
+
+    return [
+        'translatedContent' => implode("\n\n", $results),
+        'totalBlocks' => $totalBlocks,
+        'cacheHits' => $cacheHits,
+        'elapsedMs' => (int)round((microtime(true) - $start) * 1000),
     ];
 }
