@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
+  ArrowRight,
   BookMarked,
   Check,
   Copy,
@@ -10,21 +11,28 @@ import {
   Eye,
   FileCode2,
   FileText,
+  FolderOpen,
   Loader2,
   Plus,
   RefreshCw,
   Sparkles,
+  Trash2,
   Upload,
   X,
   Zap,
 } from 'lucide-react';
 import type {
+  CourseNode,
+  McqBatchRecord,
   ProcessedChapter,
   SubjectName,
   TranslateResponse,
   TranslationDirection,
 } from '../types';
 import {
+  deleteBatchApi,
+  fetchBatches,
+  fetchLibraryTree,
   translateDocumentApi,
   translateTextApi,
   upsertGlossaryApi,
@@ -111,6 +119,39 @@ export const InstantTranslatorTab: React.FC<InstantTranslatorTabProps> = ({
   const [showPreview, setShowPreview] = useState(true);
   const [savedTerms, setSavedTerms] = useState<Record<string, boolean>>({});
 
+  // Course / Chapter context & Saved Input+Output Database Files (matches Courses UI)
+  const [courses, setCourses] = useState<CourseNode[]>([]);
+  const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null);
+  const [selectedSubjectId, setSelectedSubjectId] = useState<number | null>(null);
+  const [selectedChapterId, setSelectedChapterId] = useState<number | null>(null);
+  const [savedFiles, setSavedFiles] = useState<McqBatchRecord[]>([]);
+  const [loadingSavedFiles, setLoadingSavedFiles] = useState(false);
+  const [inspectInputBatch, setInspectInputBatch] = useState<McqBatchRecord | null>(null);
+
+  const selectedCourse = courses.find((c) => c.id === selectedCourseId) || null;
+  const selectedSubjectNode = selectedCourse?.subjects.find((s) => s.id === selectedSubjectId) || null;
+  const selectedChapterNode = selectedSubjectNode?.chapters.find((ch) => ch.id === selectedChapterId) || null;
+
+  const loadLibraryAndSavedFiles = async (courseFilterId?: number | null) => {
+    setLoadingSavedFiles(true);
+    try {
+      const [treeRes, batchesRes] = await Promise.all([
+        fetchLibraryTree(),
+        fetchBatches(courseFilterId || undefined),
+      ]);
+      setCourses(treeRes.courses || []);
+      setSavedFiles(batchesRes.items || []);
+    } catch {
+      // ignore initial background load failures
+    } finally {
+      setLoadingSavedFiles(false);
+    }
+  };
+
+  useEffect(() => {
+    loadLibraryAndSavedFiles(selectedCourseId);
+  }, [selectedCourseId]);
+
   useEffect(() => {
     if ((result || docResult) && showPreview && window.MathJax) {
       setTimeout(() => {
@@ -180,8 +221,15 @@ export const InstantTranslatorTab: React.FC<InstantTranslatorTabProps> = ({
           subject: targetSub,
           model,
           bypassCache: override?.bypassCache,
+          courseId: selectedCourse?.id ?? null,
+          subjectId: selectedSubjectNode?.id ?? null,
+          chapterId: selectedChapterNode?.id ?? null,
+          courseName: selectedCourse?.name || '',
+          subjectName: selectedSubjectNode?.name || targetSub,
+          chapterName: selectedChapterNode?.name || '',
         });
         setDocResult(res);
+        await loadLibraryAndSavedFiles(selectedCourseId);
         onDataChanged();
         return;
       }
@@ -681,6 +729,335 @@ export const InstantTranslatorTab: React.FC<InstantTranslatorTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* Course / Chapter Save Selector & Saved Files (Courses UI Style) */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-2xl bg-indigo-50 text-indigo-700 flex items-center justify-center">
+              <FolderOpen className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-black text-slate-900">
+                Course Context &amp; Saved Input / Output Files (Database)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Every translated .md / .json input and output file is stored in the database and can be linked to a Course &amp; Chapter.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedCourseId ?? ''}
+              onChange={(e) => {
+                const cid = e.target.value ? Number(e.target.value) : null;
+                setSelectedCourseId(cid);
+                setSelectedSubjectId(null);
+                setSelectedChapterId(null);
+              }}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="">All Courses / Standalone</option>
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+
+            {selectedCourse && (
+              <select
+                value={selectedSubjectId ?? ''}
+                onChange={(e) => {
+                  const sid = e.target.value ? Number(e.target.value) : null;
+                  setSelectedSubjectId(sid);
+                  setSelectedChapterId(null);
+                  const found = selectedCourse.subjects.find((s) => s.id === sid);
+                  if (found) {
+                    const upper = found.name.toUpperCase();
+                    if (['PHYSICS', 'CHEMISTRY', 'BIOLOGY', 'MATHEMATICS', 'GENERAL'].includes(upper)) {
+                      setSubject(upper as SubjectName);
+                    }
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="">All Subjects</option>
+                {selectedCourse.subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {selectedSubjectNode && (
+              <select
+                value={selectedChapterId ?? ''}
+                onChange={(e) => setSelectedChapterId(e.target.value ? Number(e.target.value) : null)}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="">All Chapters</option>
+                {selectedSubjectNode.chapters.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => loadLibraryAndSavedFiles(selectedCourseId)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+              title="Refresh saved database files"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingSavedFiles ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {(() => {
+          const visibleFiles = savedFiles.filter((b) => {
+            if (selectedChapterId && b.chapter_id !== selectedChapterId) return false;
+            if (selectedSubjectId && b.subject_id !== selectedSubjectId) return false;
+            return true;
+          });
+          if (visibleFiles.length === 0) {
+            return (
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-400">
+                No saved files stored for this selection yet. Upload a <code>.md</code> or <code>.json</code> file above and translate it to store both Input &amp; Output in the database.
+              </div>
+            );
+          }
+
+          return (
+            <div className="space-y-2.5">
+              <div className="text-[11px] font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-emerald-600" />
+                Saved Files &amp; Cache ({visibleFiles.length})
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {visibleFiles.map((b) => {
+                  const hasDocOutput = Boolean(b.payload_json?.translatedContent);
+                  const outText =
+                    b.payload_json?.translatedContent ||
+                    (b.payload_json?.questions?.length
+                      ? JSON.stringify(b.payload_json.questions, null, 2)
+                      : '');
+                  const isJsonFile =
+                    b.payload_json?.fileType === 'json' || b.file_name.toLowerCase().endsWith('.json');
+
+                  return (
+                    <div
+                      key={b.id}
+                      className="p-3.5 rounded-2xl bg-slate-50/60 border border-slate-200 hover:border-indigo-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-all"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-900 truncate">
+                            {b.file_name}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            {b.mode}
+                          </span>
+                          {b.course_name && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
+                              {b.course_name}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          {b.chapter_name} &bull;{' '}
+                          {hasDocOutput
+                            ? `${b.total_count || b.payload_json?.totalBlocks || 1} blocks`
+                            : `${b.total_questions} Qs`}{' '}
+                          &bull; {b.cache_hits} cache hits
+                          {b.created_by_name ? ` • by ${b.created_by_name}` : ''}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setInspectInputBatch(b)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-bold"
+                          title="View stored input file"
+                        >
+                          <Eye className="w-3 h-3" />
+                          Input
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (hasDocOutput) {
+                              setSourceText(b.source_content || '');
+                              setUploadedFile({
+                                name: b.file_name,
+                                type: isJsonFile ? 'json' : 'md',
+                              });
+                              setDirection((b.direction as TranslationDirection) || 'en-to-gu');
+                              setResult(null);
+                              setDocResult({
+                                batchId: b.id,
+                                fileName: b.file_name,
+                                fileType: isJsonFile ? 'json' : 'md',
+                                isMcqJson: false,
+                                direction: (b.direction as TranslationDirection) || 'en-to-gu',
+                                translatedContent: b.payload_json?.translatedContent || '',
+                                totalBlocks: b.payload_json?.totalBlocks || b.total_count || 1,
+                                cacheHits: b.cache_hits || 0,
+                                elapsedMs: b.payload_json?.elapsedMs,
+                              });
+                              setError(null);
+                            } else if (onOpenMcqBatch && b.payload_json) {
+                              onOpenMcqBatch(b.payload_json);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white text-[11px] font-bold transition-colors"
+                        >
+                          Output
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+
+                        {outText && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const suffix = b.direction === 'en-to-gu' ? '_gujarati' : '_english';
+                              const outName = b.file_name.replace(/\.(md|markdown|json)$/i, `${suffix}.$1`);
+                              const blob = new Blob([outText], {
+                                type: isJsonFile ? 'application/json' : 'text/markdown',
+                              });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = outName;
+                              document.body.appendChild(a);
+                              a.click();
+                              document.body.removeChild(a);
+                              URL.revokeObjectURL(url);
+                            }}
+                            className="p-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white transition-colors"
+                            title="Download stored output file"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteBatchApi(b.id);
+                            await loadLibraryAndSavedFiles(selectedCourseId);
+                            onDataChanged();
+                          }}
+                          className="p-1.5 rounded-xl text-slate-300 hover:bg-red-50 hover:text-red-600"
+                          title="Delete stored entry"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* Stored Input File Preview Modal */}
+      {inspectInputBatch && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 max-w-2xl w-full p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-black text-slate-900 truncate">
+                  Stored Input File: {inspectInputBatch.file_name}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {inspectInputBatch.chapter_name} &bull; {inspectInputBatch.mode}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectInputBatch(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <pre className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-mono whitespace-pre-wrap break-words max-h-[55vh] overflow-y-auto">
+              {inspectInputBatch.source_content ||
+                inspectInputBatch.payload_json?.sourceContent ||
+                'No raw input file stored for this legacy entry.'}
+            </pre>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {(inspectInputBatch.source_content || inspectInputBatch.payload_json?.sourceContent) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const raw =
+                        inspectInputBatch.source_content ||
+                        inspectInputBatch.payload_json?.sourceContent ||
+                        '';
+                      const isJson = inspectInputBatch.file_name.toLowerCase().endsWith('.json');
+                      const blob = new Blob([raw], {
+                        type: isJson ? 'application/json' : 'text/markdown',
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = inspectInputBatch.file_name;
+                      document.body.appendChild(a);
+                      a.click();
+                      document.body.removeChild(a);
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download Input
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const raw =
+                        inspectInputBatch.source_content ||
+                        inspectInputBatch.payload_json?.sourceContent ||
+                        '';
+                      const isJson = inspectInputBatch.file_name.toLowerCase().endsWith('.json');
+                      setUploadedFile({
+                        name: inspectInputBatch.file_name,
+                        type: isJson ? 'json' : 'md',
+                      });
+                      setSourceText(raw);
+                      setInspectInputBatch(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold"
+                  >
+                    Reload into Editor
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setInspectInputBatch(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -470,7 +470,7 @@ export const TeacherWorkspaceTab: React.FC<TeacherWorkspaceTabProps> = ({
 
     try {
       if (teacherAction === 'translate-md-doc') {
-        setLoadingLabel('Translating Markdown file & saving to local cache...');
+        setLoadingLabel('Translating Markdown file & saving input + output to database...');
         const docRes = await translateDocumentApi({
           content,
           fileName: uploadedFile?.name || 'chapter_notes.md',
@@ -478,9 +478,16 @@ export const TeacherWorkspaceTab: React.FC<TeacherWorkspaceTabProps> = ({
           direction,
           subject: selectedSubject?.name || 'GENERAL',
           model,
+          courseId: selectedCourse?.id ?? null,
+          subjectId: selectedSubject?.id ?? null,
+          chapterId: chapter.id,
+          courseName: selectedCourse?.name || '',
+          subjectName: selectedSubject?.name || '',
+          chapterName: chapter.name,
         });
         setMdDocResult(docRes);
         setView('chapter-output');
+        await loadTree(false);
         onDataChanged();
         return;
       }
@@ -569,13 +576,32 @@ export const TeacherWorkspaceTab: React.FC<TeacherWorkspaceTabProps> = ({
     }
   };
 
+  const resolvedDocView: DocumentTranslationResponse | null =
+    mdDocResult ||
+    (processedData?.mode === 'translate-doc' && processedData?.translatedContent
+      ? {
+          batchId: processedData.batchId,
+          fileName: processedData.fileName,
+          fileType: processedData.fileType || (processedData.fileName.toLowerCase().endsWith('.json') ? 'json' : 'md'),
+          isMcqJson: false,
+          direction: processedData.direction || 'en-to-gu',
+          translatedContent: processedData.translatedContent,
+          totalBlocks: processedData.totalBlocks || 1,
+          cacheHits: processedData.cacheHits || 0,
+          elapsedMs: processedData.elapsedMs,
+        }
+      : null);
+
   const downloadTranslatedMd = () => {
-    if (!mdDocResult) return;
-    const blob = new Blob([mdDocResult.translatedContent], { type: 'text/markdown' });
+    if (!resolvedDocView) return;
+    const isJson = resolvedDocView.fileType === 'json';
+    const blob = new Blob([resolvedDocView.translatedContent], {
+      type: isJson ? 'application/json' : 'text/markdown',
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = mdDocResult.fileName.replace(/\.(md|markdown)$/i, '_translated.$1');
+    a.download = resolvedDocView.fileName.replace(/\.(md|markdown|json)$/i, '_translated.$1');
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -859,15 +885,15 @@ export const TeacherWorkspaceTab: React.FC<TeacherWorkspaceTabProps> = ({
           )}
         </div>
 
-        {mdDocResult ? (
+        {resolvedDocView ? (
           <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-lg font-black text-slate-900">
-                  Translated Markdown: {mdDocResult.fileName}
+                  Translated File: {resolvedDocView.fileName}
                 </h3>
                 <p className="text-xs text-emerald-700 font-bold">
-                  {mdDocResult.cacheHits}/{mdDocResult.totalBlocks} blocks served from local cache
+                  {resolvedDocView.cacheHits}/{resolvedDocView.totalBlocks} blocks served from local cache
                 </p>
               </div>
               <button
@@ -876,11 +902,11 @@ export const TeacherWorkspaceTab: React.FC<TeacherWorkspaceTabProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
               >
                 <Download className="w-3.5 h-3.5" />
-                Download .md
+                Download .{resolvedDocView.fileType}
               </button>
             </div>
             <pre className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs sm:text-sm font-mono whitespace-pre-wrap max-h-[65vh] overflow-y-auto">
-              {mdDocResult.translatedContent}
+              {resolvedDocView.translatedContent}
             </pre>
           </div>
         ) : processedData ? (
@@ -1163,7 +1189,9 @@ export const TeacherWorkspaceTab: React.FC<TeacherWorkspaceTabProps> = ({
                                   )}
                                 </div>
                                 <div className="text-[11px] text-slate-500 mt-0.5">
-                                  {b.total_questions} Qs &bull; {b.mode} &bull; {b.cache_hits} cache hits
+                                  {b.mode === 'translate-doc'
+                                    ? `${b.total_count || b.payload_json?.totalBlocks || 1} blocks • translate-doc • ${b.cache_hits} cache hits`
+                                    : `${b.total_questions} Qs • ${b.mode} • ${b.cache_hits} cache hits`}
                                   {(b.gemini_hits || 0) > 0 ? ` • ${b.gemini_hits} Gemini` : ''}
                                   {(b.ollama_hits || 0) > 0 ? ` • ${b.ollama_hits} Ollama` : ''}
                                   {b.created_by_name ? ` • by ${b.created_by_name}` : ''}
@@ -1192,8 +1220,22 @@ export const TeacherWorkspaceTab: React.FC<TeacherWorkspaceTabProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setProcessedData(b.payload_json);
-                                    setMdDocResult(null);
+                                    if (b.mode === 'translate-doc' || b.payload_json?.translatedContent) {
+                                      setMdDocResult({
+                                        batchId: b.id,
+                                        fileName: b.file_name,
+                                        fileType: b.payload_json?.fileType || (b.file_name.toLowerCase().endsWith('.json') ? 'json' : 'md'),
+                                        isMcqJson: false,
+                                        direction: (b.direction as TranslationDirection) || 'en-to-gu',
+                                        translatedContent: b.payload_json?.translatedContent || '',
+                                        totalBlocks: b.payload_json?.totalBlocks || b.total_count || 1,
+                                        cacheHits: b.cache_hits || 0,
+                                        elapsedMs: b.payload_json?.elapsedMs,
+                                      });
+                                    } else {
+                                      setProcessedData(b.payload_json);
+                                      setMdDocResult(null);
+                                    }
                                     setView('chapter-output');
                                   }}
                                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white text-[11px] font-bold transition-colors"

@@ -209,6 +209,7 @@ export const translateBatchApi = (payload: {
   });
 
 export interface DocumentTranslationResponse {
+  batchId?: number;
   fileName: string;
   fileType: 'md' | 'json';
   isMcqJson: boolean;
@@ -228,6 +229,12 @@ export const translateDocumentApi = (payload: {
   subject: string;
   model?: string;
   bypassCache?: boolean;
+  courseId?: number | null;
+  subjectId?: number | null;
+  chapterId?: number | null;
+  courseName?: string;
+  subjectName?: string;
+  chapterName?: string;
 }) =>
   apiRequest<DocumentTranslationResponse>('/api/translate/document', {
     method: 'POST',

@@ -88,7 +88,7 @@ export interface ProcessedChapter {
   chapterId?: number;
   sourceContent?: string;
   questions: QuestionData[];
-  mode?: 'solve' | 'translate' | 'solve-and-translate';
+  mode?: 'solve' | 'translate' | 'solve-and-translate' | 'translate-doc';
   direction?: TranslationDirection;
   status?: BatchStatus;
   processedCount?: number;
@@ -97,6 +97,10 @@ export interface ProcessedChapter {
   geminiHits?: number;
   ollamaHits?: number;
   activeEngines?: string;
+  translatedContent?: string;
+  fileType?: 'md' | 'json';
+  totalBlocks?: number;
+  elapsedMs?: number;
   bilingualPairs?: Array<{
     en: QuestionData;
     gu: QuestionData;

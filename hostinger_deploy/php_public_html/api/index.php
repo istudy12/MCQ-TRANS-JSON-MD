@@ -499,9 +499,60 @@ if ($method === 'POST' && $path === '/translate/document') {
     $isJson = str_ends_with(strtolower($fileName), '.json') || ($in['fileType'] ?? '') === 'json';
 
     $res = gemini_translate_document_chunked($pdo, $content, $direction, $subject, $model, !empty($in['bypassCache']));
-    json_out([
+    $fileType = $isJson ? 'json' : 'md';
+    $chapName = trim((string)($in['chapterName'] ?? '')) ?: preg_replace('/\.(md|markdown|json)$/i', '', $fileName);
+    $courseId = isset($in['courseId']) && $in['courseId'] ? (int)$in['courseId'] : null;
+    $subjectId = isset($in['subjectId']) && $in['subjectId'] ? (int)$in['subjectId'] : null;
+    $chapterId = isset($in['chapterId']) && $in['chapterId'] ? (int)$in['chapterId'] : null;
+    $courseName = (string)($in['courseName'] ?? '');
+    $subjectName = strtoupper((string)($in['subjectName'] ?? '')) ?: $subject;
+
+    $docPayload = [
         'fileName' => $fileName,
-        'fileType' => $isJson ? 'json' : 'md',
+        'chapterName' => $chapName,
+        'courseName' => $courseName,
+        'subjectName' => $subjectName,
+        'courseId' => $courseId,
+        'subjectId' => $subjectId,
+        'chapterId' => $chapterId,
+        'questions' => [],
+        'mode' => 'translate-doc',
+        'direction' => $direction,
+        'cacheHits' => $res['cacheHits'],
+        'translatedContent' => $res['translatedContent'],
+        'fileType' => $fileType,
+        'totalBlocks' => $res['totalBlocks'],
+        'elapsedMs' => $res['elapsedMs'],
+    ];
+
+    $ins = $pdo->prepare(
+        'INSERT INTO mcq_batches (file_name, chapter_name, course_id, subject_id, chapter_id, course_name, mode, direction, subject, total_questions, cache_hits, status, processed_count, total_count, gemini_hits, active_engines, created_by_user_id, created_by_name, source_content, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, "translate-doc", ?, ?, 0, ?, "completed", ?, ?, ?, "gemini-api", ?, ?, ?, ?)'
+    );
+    $ins->execute([
+        $fileName,
+        $chapName,
+        $courseId,
+        $subjectId,
+        $chapterId,
+        $courseName,
+        $direction,
+        $subjectName,
+        $res['cacheHits'],
+        $res['totalBlocks'],
+        $res['totalBlocks'],
+        max(0, $res['totalBlocks'] - $res['cacheHits']),
+        $currentUser['id'],
+        $currentUser['displayName'],
+        $content,
+        json_encode($docPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+    ]);
+    $batchId = (int)$pdo->lastInsertId();
+
+    json_out([
+        'batchId' => $batchId,
+        'fileName' => $fileName,
+        'fileType' => $fileType,
         'isMcqJson' => false,
         'direction' => $direction,
         'translatedContent' => $res['translatedContent'],

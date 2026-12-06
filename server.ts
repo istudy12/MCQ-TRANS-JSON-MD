@@ -661,6 +661,12 @@ app.post('/api/translate/document', requirePermission('canRunAi'), async (req: R
       subject = 'GENERAL',
       model = DEFAULT_TRANSLATION_MODEL,
       bypassCache = false,
+      courseId = null,
+      subjectId = null,
+      chapterId = null,
+      courseName = '',
+      subjectName = '',
+      chapterName = '',
     } = req.body || {};
 
     if (typeof content !== 'string' || !content.trim()) {
@@ -678,6 +684,7 @@ app.post('/api/translate/document', requirePermission('canRunAi'), async (req: R
 
     const lowerName = String(fileName).toLowerCase();
     const isJson = fileType === 'json' || lowerName.endsWith('.json');
+    const currentUser = getCurrentUser(req);
 
     if (isJson) {
       let parsed: any;
@@ -748,7 +755,12 @@ app.post('/api/translate/document', requirePermission('canRunAi'), async (req: R
 
         const mcqBatch = {
           fileName,
-          chapterName: translatedQuestions[0]?.chapter || chap,
+          chapterName: chapterName || translatedQuestions[0]?.chapter || chap,
+          courseName,
+          subjectName: subjectName || normalized[0]?.subjectname || subject,
+          courseId: courseId ?? undefined,
+          subjectId: subjectId ?? undefined,
+          chapterId: chapterId ?? undefined,
           questions: translatedQuestions,
           bilingualPairs,
           cacheHits: fullHits,
@@ -760,16 +772,23 @@ app.post('/api/translate/document', requirePermission('canRunAi'), async (req: R
         const savedDocBatch = await localStore.saveMcqBatch({
           file_name: fileName,
           chapter_name: mcqBatch.chapterName,
+          course_id: courseId,
+          subject_id: subjectId,
+          chapter_id: chapterId,
+          course_name: courseName,
           mode: 'translate',
           direction: resolvedDirection,
-          subject: normalized[0]?.subjectname || subject,
+          subject: subjectName || normalized[0]?.subjectname || subject,
           total_questions: translatedQuestions.length,
           cache_hits: fullHits,
+          created_by_user_id: currentUser?.id ?? null,
+          created_by_name: currentUser?.displayName || currentUser?.username || '',
           source_content: content,
           payload: mcqBatch,
         });
 
         return res.json({
+          batchId: savedDocBatch.id,
           fileName,
           fileType: 'json',
           isMcqJson: true,
@@ -791,16 +810,57 @@ app.post('/api/translate/document', requirePermission('canRunAi'), async (req: R
         bypassCache: Boolean(bypassCache),
         counters,
       });
+      const translatedJsonText = JSON.stringify(translatedJson, null, 2);
+      const jsonElapsed = Math.max(1, Date.now() - startedAt);
+      const docChapter = chapterName || fileName.replace(/\.json$/i, '');
+
+      const savedJsonBatch = await localStore.saveMcqBatch({
+        file_name: fileName,
+        chapter_name: docChapter,
+        course_id: courseId,
+        subject_id: subjectId,
+        chapter_id: chapterId,
+        course_name: courseName,
+        mode: 'translate-doc',
+        direction: resolvedDirection,
+        subject: subjectName || subject,
+        total_questions: 0,
+        cache_hits: counters.cacheHits,
+        status: 'completed',
+        processed_count: counters.total,
+        total_count: counters.total,
+        created_by_user_id: currentUser?.id ?? null,
+        created_by_name: currentUser?.displayName || currentUser?.username || '',
+        source_content: content,
+        payload: {
+          fileName,
+          chapterName: docChapter,
+          courseName,
+          subjectName: subjectName || subject,
+          courseId: courseId ?? undefined,
+          subjectId: subjectId ?? undefined,
+          chapterId: chapterId ?? undefined,
+          questions: [],
+          mode: 'translate-doc',
+          direction: resolvedDirection,
+          cacheHits: counters.cacheHits,
+          translatedContent: translatedJsonText,
+          fileType: 'json',
+          totalBlocks: counters.total,
+          elapsedMs: jsonElapsed,
+        },
+      });
 
       return res.json({
+        batchId: savedJsonBatch.id,
         fileName,
         fileType: 'json',
         isMcqJson: false,
         direction: resolvedDirection,
-        translatedContent: JSON.stringify(translatedJson, null, 2),
+        translatedContent: translatedJsonText,
         totalBlocks: counters.total,
         cacheHits: counters.cacheHits,
-        elapsedMs: Math.max(1, Date.now() - startedAt),
+        elapsedMs: jsonElapsed,
       });
     }
 
@@ -813,7 +873,46 @@ app.post('/api/translate/document', requirePermission('canRunAi'), async (req: R
       bypassCache: Boolean(bypassCache),
     });
 
+    const mdChapter = chapterName || fileName.replace(/\.(md|markdown)$/i, '');
+    const savedMdBatch = await localStore.saveMcqBatch({
+      file_name: fileName,
+      chapter_name: mdChapter,
+      course_id: courseId,
+      subject_id: subjectId,
+      chapter_id: chapterId,
+      course_name: courseName,
+      mode: 'translate-doc',
+      direction: resolvedDirection,
+      subject: subjectName || subject,
+      total_questions: 0,
+      cache_hits: mdRes.cacheHits,
+      status: 'completed',
+      processed_count: mdRes.totalBlocks,
+      total_count: mdRes.totalBlocks,
+      created_by_user_id: currentUser?.id ?? null,
+      created_by_name: currentUser?.displayName || currentUser?.username || '',
+      source_content: content,
+      payload: {
+        fileName,
+        chapterName: mdChapter,
+        courseName,
+        subjectName: subjectName || subject,
+        courseId: courseId ?? undefined,
+        subjectId: subjectId ?? undefined,
+        chapterId: chapterId ?? undefined,
+        questions: [],
+        mode: 'translate-doc',
+        direction: resolvedDirection,
+        cacheHits: mdRes.cacheHits,
+        translatedContent: mdRes.translatedContent,
+        fileType: 'md',
+        totalBlocks: mdRes.totalBlocks,
+        elapsedMs: mdRes.elapsedMs,
+      },
+    });
+
     return res.json({
+      batchId: savedMdBatch.id,
       fileName,
       fileType: 'md',
       isMcqJson: false,
