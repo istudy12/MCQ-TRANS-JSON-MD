@@ -258,7 +258,7 @@ if ($method === 'POST' && $path === '/library/chapters') {
     $sel = $pdo->prepare('SELECT * FROM chapters WHERE subject_id = ? AND name = ? LIMIT 1');
     $sel->execute([$subjectId, $name]);
     $ch = $sel->fetch();
-    json_out(['chapter' => ['id' => (int)$ch['id'], 'subject_id' => (int)$ch['subject_id'], 'name' => $ch['name'], 'chapter_number' => $ch['chapter_number'], 'description' => $ch['description'], 'created_at' => $ch['created_at'], 'questionCount' => 0]], 201);
+    json_out(['chapter' => ['id' => (int)$ch['id'], 'subject_id' => (int)$ch['subject_id'], 'name' => $ch['name'], 'chapter_number' => $ch['chapter_number'], 'description' => $ch['description'], 'created_at' => $ch['created_at'], 'batches' => [], 'totalQuestions' => 0]], 201);
 }
 
 if ($method === 'DELETE' && preg_match('#^/library/chapters/(\d+)$#', $path, $m)) {
@@ -742,12 +742,8 @@ if ($method === 'GET' && $path === '/mcq-solutions') {
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
     $rows = $stmt->fetchAll();
-    foreach ($rows as &$r) {
-        $r['id'] = (int)$r['id'];
-        $r['hit_count'] = (int)$r['hit_count'];
-        $r['edited_by_sme'] = (bool)$r['edited_by_sme'];
-    }
-    json_out(['items' => $rows, 'total' => count($rows)]);
+    $items = array_map('format_mcq_solution_row', $rows);
+    json_out(['items' => $items, 'total' => count($items)]);
 }
 
 if (preg_match('#^/mcq-solutions/(\d+)$#', $path, $m)) {
@@ -760,7 +756,7 @@ if (preg_match('#^/mcq-solutions/(\d+)$#', $path, $m)) {
         $qJson = json_encode($in['question'] ?? [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $pdo->prepare("UPDATE mcq_solutions SET {$col} = ?, edited_by_sme = 1 WHERE id = ?")->execute([$qJson, $sid]);
         $row = $pdo->query("SELECT * FROM mcq_solutions WHERE id = {$sid}")->fetch();
-        json_out(['item' => $row]);
+        json_out(['item' => format_mcq_solution_row($row)]);
     }
     if ($method === 'DELETE') {
         require_permission($pdo, 'canEditMcq');

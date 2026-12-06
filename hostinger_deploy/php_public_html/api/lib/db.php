@@ -378,17 +378,25 @@ function get_library_tree(PDO $pdo): array
     $courses = $pdo->query('SELECT * FROM courses ORDER BY id ASC')->fetchAll();
     $subjects = $pdo->query('SELECT * FROM subjects ORDER BY id ASC')->fetchAll();
     $chapters = $pdo->query('SELECT * FROM chapters ORDER BY id ASC')->fetchAll();
+    $batchRows = $pdo->query('SELECT * FROM mcq_batches ORDER BY id DESC LIMIT 300')->fetchAll();
 
-    $countRows = $pdo->query('SELECT chapter_id, COUNT(*) AS cnt FROM mcq_solutions WHERE chapter_id IS NOT NULL GROUP BY chapter_id')->fetchAll();
-    $chapterCounts = [];
-    foreach ($countRows as $cr) {
-        $chapterCounts[(int)$cr['chapter_id']] = (int)$cr['cnt'];
+    $batchesByChapter = [];
+    foreach ($batchRows as $bRow) {
+        $formatted = format_batch_row($bRow);
+        if (!empty($formatted['chapter_id'])) {
+            $batchesByChapter[(int)$formatted['chapter_id']][] = $formatted;
+        }
     }
 
     $chaptersBySub = [];
     foreach ($chapters as $ch) {
         $sid = (int)$ch['subject_id'];
         $cid = (int)$ch['id'];
+        $chBatches = $batchesByChapter[$cid] ?? [];
+        $totalQs = 0;
+        foreach ($chBatches as $bItem) {
+            $totalQs += (int)($bItem['total_questions'] ?? 0);
+        }
         $chaptersBySub[$sid][] = [
             'id' => $cid,
             'subject_id' => $sid,
@@ -396,7 +404,8 @@ function get_library_tree(PDO $pdo): array
             'chapter_number' => (string)$ch['chapter_number'],
             'description' => (string)$ch['description'],
             'created_at' => (string)$ch['created_at'],
-            'questionCount' => $chapterCounts[$cid] ?? 0,
+            'batches' => $chBatches,
+            'totalQuestions' => $totalQs,
         ];
     }
 
@@ -564,8 +573,61 @@ function save_mcq_solution(
     ]);
 }
 
+function format_mcq_solution_row(array $row): array
+{
+    $en = null;
+    if (!empty($row['en_json'])) {
+        $dec = json_decode((string)$row['en_json'], true);
+        if (is_array($dec)) {
+            $en = $dec;
+        }
+    }
+    $gu = null;
+    if (!empty($row['gu_json'])) {
+        $dec = json_decode((string)$row['gu_json'], true);
+        if (is_array($dec)) {
+            $gu = $dec;
+        }
+    }
+    return [
+        'id' => (int)$row['id'],
+        'question_hash' => (string)$row['question_hash'],
+        'course_id' => $row['course_id'] !== null ? (int)$row['course_id'] : null,
+        'subject_id' => $row['subject_id'] !== null ? (int)$row['subject_id'] : null,
+        'chapter_id' => $row['chapter_id'] !== null ? (int)$row['chapter_id'] : null,
+        'course_name' => (string)$row['course_name'],
+        'subject' => (string)$row['subject'],
+        'chapter' => (string)$row['chapter'],
+        'practice' => (string)$row['practice'],
+        'subtopic' => (string)$row['subtopic'],
+        'difficulty' => (string)$row['difficulty'],
+        'category' => (string)$row['category'],
+        'answer' => (string)$row['answer'],
+        'medium' => (string)$row['medium'],
+        'en_json' => $en,
+        'gu_json' => $gu,
+        'hit_count' => (int)$row['hit_count'],
+        'edited_by_sme' => (bool)$row['edited_by_sme'],
+        'created_at' => (string)$row['created_at'],
+        'updated_at' => (string)$row['updated_at'],
+    ];
+}
+
 function format_batch_row(array $row): array
 {
+    $decodedPayload = json_decode((string)($row['payload_json'] ?? '{}'), true);
+    if (!is_array($decodedPayload)) {
+        $decodedPayload = [
+            'fileName' => (string)$row['file_name'],
+            'chapterName' => (string)$row['chapter_name'],
+            'questions' => [],
+        ];
+    }
+    unset($decodedPayload['_queueItems']);
+    if (!isset($decodedPayload['questions']) || !is_array($decodedPayload['questions'])) {
+        $decodedPayload['questions'] = [];
+    }
+
     return [
         'id' => (int)$row['id'],
         'file_name' => (string)$row['file_name'],
@@ -589,8 +651,9 @@ function format_batch_row(array $row): array
         'created_by_user_id' => $row['created_by_user_id'] !== null ? (int)$row['created_by_user_id'] : null,
         'created_by_name' => (string)$row['created_by_name'],
         'source_content' => (string)$row['source_content'],
-        'payload_json' => (string)$row['payload_json'],
+        'payload_json' => $decodedPayload,
         'created_at' => (string)$row['created_at'],
+        'updated_at' => (string)($row['updated_at'] ?? $row['created_at']),
     ];
 }
 
