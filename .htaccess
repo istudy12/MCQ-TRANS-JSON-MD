@@ -1,0 +1,21 @@
+Options -Indexes
+RewriteEngine On
+RewriteBase /
+
+# Block direct HTTP access to sensitive files and directories
+RewriteRule ^(\.git|database|api/lib)(/.*)?$ - [F,L,NC]
+RewriteRule ^(api/config\.php|api/config\.example\.php|\.env|.*\.sql|.*\.md|composer\.(json|lock))$ - [F,L,NC]
+
+# Preserve Authorization header
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+# Route all /api/* requests to PHP REST router
+RewriteRule ^api(/.*)?$ api/index.php [QSA,L]
+
+# Serve existing static files and directories directly
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# Fallback all frontend SPA routes to Vite-built index.html
+RewriteRule ^ index.html [L]

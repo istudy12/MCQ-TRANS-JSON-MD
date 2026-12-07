@@ -1,0 +1,5 @@
+api/config.php
+.env
+*.log
+*.bak
+error_log
