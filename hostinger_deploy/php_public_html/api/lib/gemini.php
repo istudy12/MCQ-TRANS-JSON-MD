@@ -206,9 +206,9 @@ function sme_system_instruction(): string
         . "- \"question_type\": \"MCQs\".\n"
         . "- \"marks\": \"4\".\n\n"
         . "PROACTIVE LATEX & JSON ESCAPING RULES:\n"
-        . "- Use \\\\underline{\\\\hspace{3em}} inside math mode for fill-in-the-blanks; use \\\\AA for Angstrom; always wrap subscripts/superscripts in curly braces ($10^{-4}$, $x_{2}$).\n"
-        . "- Use \\\\ce{...} ONLY for real chemical formulas/equations (e.g., $\\\\ce{H2SO4}$, $\\\\ce{CO2}$). NEVER wrap Physics variables like $V_0$, $p\\\\text{-}n$, $I\\\\text{-}V$, $R$ inside \\\\ce{...}.\n"
-        . "- DOUBLE-ESCAPE EVERY LaTeX backslash inside JSON strings (e.g., \"\\\\\\\\tau\", \"\\\\\\\\theta\", \"\\\\\\\\frac{a}{b}\", \"\\\\\\\\mu_{e}\") so JSON parsing never turns \\\\tau into a TAB character.";
+        . '- Use \\underline{\\hspace{3em}} inside math mode for fill-in-the-blanks; use \\AA for Angstrom; always wrap subscripts/superscripts in curly braces ($10^{-4}$, $x_{2}$).' . "\n"
+        . '- Use $\\ce{...}$ ONLY for real chemical formulas/equations (e.g., $\\ce{H2SO4}$, $\\ce{CO2}$). NEVER wrap Physics variables like $V_{0}$, $p\\text{-}n$, $I\\text{-}V$, $R$ inside $\\ce{...}$.' . "\n"
+        . '- Use standard valid JSON escaping for LaTeX backslashes ("\\\\tau" in raw JSON so decoded text is "\\tau"); NEVER quadruple-escape backslashes.';
 }
 
 function gcert_gseb_ncert_translation_instruction(): string
@@ -441,8 +441,8 @@ function build_mcq_solve_prompt(
     return "Analyze this NCERT/GCERT/NEET/JEE content (Context chapter: {$fallbackChapter}) and return exact solutions in JSON.\n"
         . "1. Replace ALL '\\myline', '\\mc', or '$\\_\\_\\_\\_$' blanks with '$\\underline{\\hspace{3em}}$'.\n"
         . "2. Format Angstrom symbols as '$\\AA$' and wrap multi-char/signed subscripts & superscripts in curly braces (e.g., $10^{-4}$, $x_{2}$).\n"
-        . "3. Double-escape EVERY LaTeX backslash inside JSON strings (e.g., \"\\\\tau\", \"\\\\theta\", \"\\\\frac{a}{b}\") so \\tau never turns into a TAB.\n"
-        . "4. Use '$\\ce{...}$' ONLY for actual chemical formulas/equations; NEVER wrap Physics symbols ($V_{0}$, $p\\text{-}n$, $I\\text{-}V$) in \\ce{...}.\n"
+        . '3. Use standard valid JSON escaping for LaTeX backslashes (e.g. "\\\\tau" -> decoded "\\tau"); never quadruple-escape.' . "\n"
+        . '4. Use $\\ce{...}$ ONLY for actual chemical formulas/equations; NEVER wrap Physics symbols ($V_{0}$, $p\\text{-}n$, $I\\text{-}V$) in $\\ce{...}$.' . "\n"
         . "{$languageRule}\n"
         . "6. Extract option1, option2, option3, option4 cleanly (without option letters), verify calculations step-by-step FIRST, and set \"Answer\" strictly to \"1\", \"2\", \"3\", or \"4\".\n"
         . "7. Detail clear step-by-step NCERT-aligned logic in \"Explanation\" using <br> line breaks.\n"

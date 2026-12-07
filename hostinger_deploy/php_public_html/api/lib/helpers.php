@@ -118,6 +118,9 @@ function sanitize_mathjax_text(string $text): string
     $out = preg_replace('/\t(?=(?:au|heta|an|imes|ext|ilde|riangle|o\b|op\b))/u', '\\t', $out) ?? $out;
     $out = preg_replace('/\r(?=(?:ho|ight))/u', '\\r', $out) ?? $out;
 
+    // Collapse accidental over-escaped JSON backslashes (\\tau, \\mathrm, \\,) back to single LaTeX backslash (\tau, \mathrm, \,)
+    $out = preg_replace('/\\\\\\\\(?=[a-zA-Z,])/', '\\', $out) ?? $out;
+
     // Normalize fill-in-the-blank math blocks ($\_\_\_\_$, $____$, \(\_\_\_\_\), \myline, \mc)
     $out = preg_replace('/\$\s*(?:\\\\?_){2,}\s*\$/u', '$\\underline{\\hspace{3em}}$', $out) ?? $out;
     $out = preg_replace('/\\\\\(\s*(?:\\\\?_){2,}\s*\\\\\)/u', '$\\underline{\\hspace{3em}}$', $out) ?? $out;
