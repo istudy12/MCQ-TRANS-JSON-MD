@@ -204,11 +204,11 @@ export const TeacherWorkspaceTab: React.FC<TeacherWorkspaceTabProps> = ({
           }
           break;
         }
-        if (st.status === 'paused' || st.status === 'interrupted') {
+        if (st.status === 'paused' || st.status === 'interrupted' || st.status === 'error') {
           keepPolling = false;
           setLoading(false);
           setLoadingLabel('');
-          if (st.status === 'interrupted' && st.errorMsg) {
+          if ((st.status === 'interrupted' || st.status === 'error') && st.errorMsg) {
             setError(st.errorMsg);
           }
           await loadTree(false);
@@ -1161,7 +1161,9 @@ export const TeacherWorkspaceTab: React.FC<TeacherWorkspaceTabProps> = ({
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                         {chapter.batches.map((b) => {
                           const canResume =
-                            b.status === 'interrupted' || b.status === 'paused';
+                            b.status === 'interrupted' ||
+                            b.status === 'paused' ||
+                            b.status === 'error';
                           const isRunning =
                             b.status === 'running' || b.status === 'queued';
                           const totalCnt = b.total_count || b.total_questions || 0;

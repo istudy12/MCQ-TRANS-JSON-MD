@@ -994,6 +994,7 @@ export async function solveMcqsHybridBatch(params: {
     properties: {
       id: { type: Type.STRING },
       question: { type: Type.STRING },
+      question_images: { type: Type.ARRAY, items: { type: Type.STRING } },
       option1: { type: Type.STRING },
       option2: { type: Type.STRING },
       option3: { type: Type.STRING },
@@ -1038,8 +1039,9 @@ Output Mode: ${params.mode} (Output EVERY field in ${targetLang}; translate sour
 
 STRICT RULES:
 - Return a JSON array with one object per MCQ matching fields:
-  id, question, option1, option2, option3, option4, Answer ("1"|"2"|"3"|"4"), Explanation (step-by-step with LaTeX $...$), difficulty ("Easy"|"Medium"|"Hard"), chapter, practice, subtopic, subjectname, category ("Numerical"|"Conceptual"|"Assertion-Reason"), medium ("${targetLang}").
-- Escape ALL backslashes inside JSON strings (e.g. \\\\frac, \\\\lambda, \\\\ce{H2O}).
+  id, question, question_images (preserve any image URLs from ![]() tags), option1, option2, option3, option4, Answer ("1"|"2"|"3"|"4"), Explanation (step-by-step with LaTeX $...$), difficulty ("Easy"|"Medium"|"Hard"), chapter, practice, subtopic, subjectname, category ("Numerical"|"Conceptual"|"Assertion-Reason"), medium ("${targetLang}").
+- Use $\\ce{...}$ ONLY for chemistry formulas/reactions, NEVER for physics symbols like $V_0$ or $p\\text{-}n$.
+- Escape ALL backslashes inside JSON strings (e.g. \\\\frac, \\\\tau, \\\\lambda, \\\\ce{H2O}).
 - Output ONLY valid JSON array.
 
 INPUT MCQs:
@@ -1278,36 +1280,49 @@ ${combinedText}`;
  * Splits markdown / plain text into per-question segments (supporting **Q1.** / Q.1 / Q1) / 1. / ---).
  */
 export function splitMarkdownIntoMcqSegments(raw: string): string[] {
+  const isHeadingOnly = (block: string): boolean => {
+    const lines = block
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => Boolean(l) && !/^---+$/.test(l));
+    if (lines.length === 0) return true;
+    const hasMcqMarker = /(?:^|\n)\s*(?:\*{0,2}(?:Q(?:uestion)?\.?\s*\d+|\d+\s*[.)])|\([A-D1-4]\))/im.test(
+      block
+    );
+    if (hasMcqMarker) return false;
+    return lines.every((l) => /^#{1,6}\s+/.test(l) || /^\*\*[^*]{2,80}\*\*$/.test(l));
+  };
+
   let trimmed = raw.trim();
   if (!trimmed) return [];
 
-  // Strip a standalone leading "# Chapter Title" line so it doesn't become an empty Q0 chunk
-  trimmed = trimmed.replace(/^#\s+[^\r\n]+\r?\n+(?=##\s*Question\s+\d+|\*\*Q|Q\.?\s*\d+|\d+\s*[.)])/i, '').trim();
-
-  // Prefer explicit "## Question N" headers if present
+  let rawParts: string[] = [];
   if (/^##\s*Question\s+\d+/im.test(trimmed)) {
-    const qBlocks = trimmed
-      .split(/(?=(?:^|\r?\n)##\s*Question\s+\d+\b)/i)
-      .map((s) => s.trim())
-      .filter((s) => Boolean(s) && !/^---+$/.test(s));
-    if (qBlocks.length > 0) return qBlocks;
+    rawParts = trimmed.split(/(?=(?:^|\r?\n)##\s*Question\s+\d+\b)/i);
+  } else if (/\r?\n\s*---+\s*\r?\n/.test(trimmed)) {
+    rawParts = trimmed.split(/\r?\n\s*---+\s*\r?\n/);
+  } else {
+    rawParts = trimmed.split(
+      /(?=(?:^|\n)\s*(?:\*{0,2}(?:Q(?:uestion)?\.?\s*\d+|\d+\s*[.)])|#{1,3}\s+(?:Practice|Topic|Section|Chapter|Chp?ter)\b))/im
+    );
   }
 
-  // Next prefer horizontal rules if present
-  if (/\r?\n\s*---+\s*\r?\n/.test(trimmed)) {
-    const parts = trimmed
-      .split(/\r?\n\s*---+\s*\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (parts.length > 1) return parts;
+  const segments: string[] = [];
+  let pendingHeading = '';
+  for (const part of rawParts) {
+    const clean = part.trim();
+    if (!clean || /^---+$/.test(clean)) continue;
+    if (isHeadingOnly(clean)) {
+      const headingText = clean.replace(/^#{1,6}\s*/gm, '').trim();
+      pendingHeading = pendingHeading ? `${pendingHeading} | ${headingText}` : headingText;
+      continue;
+    }
+    const finalSeg = pendingHeading ? `[Section/Practice Context: ${pendingHeading}]\n${clean}` : clean;
+    pendingHeading = '';
+    segments.push(finalSeg);
   }
 
-  // Otherwise split on question headers: **Q1**, Q.1, Q1., 1) etc.
-  const blocks = trimmed
-    .split(/(?=(?:^|\n)(?:\*\*\s*)?(?:Q\.?\s*\d+|\d+\s*[.)]))/g)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return blocks.length > 0 ? blocks : [trimmed];
+  return segments;
 }
 
 export function launchBackgroundBatchJob(batchId: number): void {

@@ -932,54 +932,94 @@ if (preg_match('#^/batches/(\d+)/status$#', $path, $m) && $method === 'GET') {
     $cacheHits = (int)$row['cache_hits'];
     $errorMsg = (string)$row['error_msg'];
 
-    // Process 1 pending queue item per poll while running so Apache/LiteSpeed never times out
+    // Process up to 3 pending MCQs per poll (in parallel curl_multi wave) for ~60 MCQs/min without LiteSpeed timeouts
     $queueItems = $payload['_queueItems'] ?? [];
     if ($status === 'running' && $processed < $total && isset($queueItems[$processed])) {
-        $item = $queueItems[$processed];
         $mode = (string)$row['mode'];
         $direction = (string)$row['direction'];
         $model = get_setting($pdo, 'default_model', DEFAULT_TRANSLATION_MODEL);
+        $maxPerPoll = ($mode === 'solve-and-translate') ? 2 : 3;
 
         try {
-            $newQuestions = [];
-            if (($item['kind'] ?? '') === 'json') {
-                $q = $item['normalized'];
-                if ($mode === 'translate' || $mode === 'solve-and-translate') {
-                    $tr = translate_mcq_question($pdo, $q, $direction, $q['subjectname'] ?: (string)$row['subject'], $model);
-                    $en = $direction === 'en-to-gu' ? $q : $tr;
-                    $gu = $direction === 'en-to-gu' ? $tr : $q;
-                    save_mcq_solution($pdo, $tr, $direction === 'en-to-gu' ? 'gu' : 'en', ['en' => $en, 'gu' => $gu], $payload);
-                    $payload['bilingualPairs'][] = ['en' => $en, 'gu' => $gu, 'cacheHit' => false];
-                    $newQuestions[] = $tr;
+            $mdWaveSegments = [];
+            $jsonSlice = [];
+            $advancedIndices = [];
+
+            $cursor = $processed;
+            while ($cursor < $total && isset($queueItems[$cursor]) && count($advancedIndices) < $maxPerPoll) {
+                $item = $queueItems[$cursor];
+                if (($item['kind'] ?? '') === 'markdown') {
+                    $seg = (string)($item['segment'] ?? '');
+                    if (is_heading_only_block($seg)) {
+                        $processed++;
+                        $cursor++;
+                        continue;
+                    }
+                    $mdWaveSegments[$cursor] = $seg;
+                    $advancedIndices[] = $cursor;
                 } else {
-                    $solved = solve_markdown_questions($pdo, (string)$q['question'], $model, 'auto', (string)$row['chapter_name']);
-                    $newQuestions = !empty($solved['questions']) ? $solved['questions'] : [$q];
-                    foreach ($newQuestions as $sq) {
-                        save_mcq_solution($pdo, $sq, ($sq['medium'] ?? '') === 'ગુજરાતી' ? 'gu' : 'en', null, $payload);
+                    $jsonSlice[$cursor] = $item['normalized'];
+                    $advancedIndices[] = $cursor;
+                    if (count($advancedIndices) >= 2) {
+                        $cursor++;
+                        break;
                     }
                 }
-            } else {
-                $solved = solve_markdown_questions($pdo, (string)$item['segment'], $model, 'auto', (string)$row['chapter_name']);
-                foreach ($solved['questions'] as $sq) {
-                    if ($mode === 'solve-and-translate') {
-                        $tr = translate_mcq_question($pdo, $sq, $direction, $sq['subjectname'] ?: (string)$row['subject'], $model);
-                        $en = $direction === 'en-to-gu' ? $sq : $tr;
-                        $gu = $direction === 'en-to-gu' ? $tr : $sq;
+                $cursor++;
+            }
+
+            $solvedByCursor = [];
+            if (!empty($mdWaveSegments)) {
+                $solvedByCursor = solve_markdown_wave_parallel(
+                    $pdo,
+                    $mdWaveSegments,
+                    $model,
+                    'auto',
+                    (string)$row['chapter_name']
+                );
+            }
+
+            foreach ($advancedIndices as $idxKey) {
+                $newQuestions = [];
+                if (isset($jsonSlice[$idxKey])) {
+                    $q = $jsonSlice[$idxKey];
+                    if ($mode === 'translate' || $mode === 'solve-and-translate') {
+                        $tr = translate_mcq_question($pdo, $q, $direction, $q['subjectname'] ?: (string)$row['subject'], $model);
+                        $en = $direction === 'en-to-gu' ? $q : $tr;
+                        $gu = $direction === 'en-to-gu' ? $tr : $q;
                         save_mcq_solution($pdo, $tr, $direction === 'en-to-gu' ? 'gu' : 'en', ['en' => $en, 'gu' => $gu], $payload);
                         $payload['bilingualPairs'][] = ['en' => $en, 'gu' => $gu, 'cacheHit' => false];
                         $newQuestions[] = $tr;
                     } else {
-                        save_mcq_solution($pdo, $sq, ($sq['medium'] ?? '') === 'ગુજરાતી' ? 'gu' : 'en', null, $payload);
-                        $newQuestions[] = $sq;
+                        $solved = solve_markdown_questions($pdo, (string)$q['question'], $model, 'auto', (string)$row['chapter_name']);
+                        $newQuestions = !empty($solved['questions']) ? $solved['questions'] : [$q];
+                        foreach ($newQuestions as $sq) {
+                            save_mcq_solution($pdo, $sq, ($sq['medium'] ?? '') === 'ગુજરાતી' ? 'gu' : 'en', null, $payload);
+                        }
+                    }
+                } elseif (isset($solvedByCursor[$idxKey])) {
+                    foreach (($solvedByCursor[$idxKey]['questions'] ?? []) as $sq) {
+                        if ($mode === 'solve-and-translate') {
+                            $tr = translate_mcq_question($pdo, $sq, $direction, $sq['subjectname'] ?: (string)$row['subject'], $model);
+                            $en = $direction === 'en-to-gu' ? $sq : $tr;
+                            $gu = $direction === 'en-to-gu' ? $tr : $sq;
+                            save_mcq_solution($pdo, $tr, $direction === 'en-to-gu' ? 'gu' : 'en', ['en' => $en, 'gu' => $gu], $payload);
+                            $payload['bilingualPairs'][] = ['en' => $en, 'gu' => $gu, 'cacheHit' => false];
+                            $newQuestions[] = $tr;
+                        } else {
+                            save_mcq_solution($pdo, $sq, ($sq['medium'] ?? '') === 'ગુજરાતી' ? 'gu' : 'en', null, $payload);
+                            $newQuestions[] = $sq;
+                        }
                     }
                 }
+
+                foreach ($newQuestions as $nq) {
+                    $payload['questions'][] = $nq;
+                }
+                $processed++;
+                $geminiHits++;
             }
 
-            foreach ($newQuestions as $nq) {
-                $payload['questions'][] = $nq;
-            }
-            $processed++;
-            $geminiHits++;
             if ($processed >= $total) {
                 $status = 'completed';
             }
@@ -1017,7 +1057,7 @@ if (preg_match('#^/batches/(\d+)/status$#', $path, $m) && $method === 'GET') {
         'geminiHits' => $geminiHits,
         'ollamaHits' => 0,
         'activeEngines' => 'gemini-api',
-        'mcqsPerMin' => 20,
+        'mcqsPerMin' => ((string)$row['mode'] === 'solve-and-translate') ? 35 : 55,
         'errorMsg' => $errorMsg,
         'payload' => $payload,
     ]);

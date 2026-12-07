@@ -57,7 +57,8 @@ export type BatchStatus =
   | 'running'
   | 'paused'
   | 'completed'
-  | 'interrupted';
+  | 'interrupted'
+  | 'error';
 
 export interface EngineConfig {
   executionMode: ExecutionMode;

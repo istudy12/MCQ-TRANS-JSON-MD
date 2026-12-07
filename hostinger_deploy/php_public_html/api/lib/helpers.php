@@ -113,22 +113,26 @@ function sanitize_mathjax_text(string $text): string
     if ($text === '') {
         return '';
     }
-    // Fix stray control characters caused by unescaped \t, \f, \b inside JSON strings
+    // Restore literal control characters caused when single backslashes (\t, \b, \f, \r, \n) in JSON decoded before LaTeX commands
     $out = str_replace(["\x08", "\f"], ['\\b', '\\f'], $text);
+    $out = preg_replace('/\t(?=(?:au|heta|an|imes|ext|ilde|riangle|o\b|op\b))/u', '\\t', $out) ?? $out;
+    $out = preg_replace('/\r(?=(?:ho|ight))/u', '\\r', $out) ?? $out;
 
-    // Replace custom \myline or \mc placeholders
-    $out = preg_replace('/\\\\myline\b/u', '$\underline{\quad\quad}$', $out) ?? $out;
-    $out = preg_replace('/\\\\mc\b/u', '$\underline{\quad\quad}$', $out) ?? $out;
+    // Normalize fill-in-the-blank math blocks ($\_\_\_\_$, $____$, \(\_\_\_\_\), \myline, \mc)
+    $out = preg_replace('/\$\s*(?:\\\\?_){2,}\s*\$/u', '$\\underline{\\hspace{3em}}$', $out) ?? $out;
+    $out = preg_replace('/\\\\\(\s*(?:\\\\?_){2,}\s*\\\\\)/u', '$\\underline{\\hspace{3em}}$', $out) ?? $out;
+    $out = preg_replace('/\\\\(?:myline|mc)\b/u', '\\underline{\\hspace{3em}}', $out) ?? $out;
 
     // Normalize stray Angstrom outside math or bare \AA
     $out = str_replace('Å', '$\\AA$', $out);
     $out = str_replace('$$\\AA$$', '$\\AA$', $out);
 
-    // Ensure multi-character or signed superscripts/subscripts inside $...$ use curly braces
-    $out = preg_replace_callback('/\$([^\$]+)\$/u', static function (array $m): string {
-        $inner = $m[1];
-        $inner = preg_replace('/([_^])\s*([+-]?\d{2,}|[+-]\d|[+-][a-zA-Z]|[a-zA-Z]{2,})(?![0-9a-zA-Z}])/u', '$1{$2}', $inner) ?? $inner;
-        return '$' . $inner . '$';
+    // Ensure multi-character or signed superscripts/subscripts inside $...$ / \(...\) use curly braces
+    $out = preg_replace_callback('/(\$\$[\s\S]*?\$\$|\\\\\[[\s\S]*?\\\\\]|\\\\\([\s\S]*?\\\\\)|\$[^$\n]+?\$)/u', static function (array $m): string {
+        $block = $m[1];
+        $block = preg_replace('/(?:\\\\?_){2,}/u', '\\underline{\\hspace{3em}}', $block) ?? $block;
+        $block = preg_replace('/([_^])\s*([+-]?\d{2,}|[+-]\d|[+-][a-zA-Z]|[a-zA-Z]{2,})(?![0-9a-zA-Z}])/u', '$1{$2}', $block) ?? $block;
+        return $block;
     }, $out) ?? $out;
 
     return $out;
@@ -155,19 +159,25 @@ function clean_json_fence(string $raw): string
 
 function repair_json_latex_escapes(string $jsonStr): string
 {
-    // Escape single backslashes that are not valid JSON escapes (\" \\ \/ \b \f \n \r \t \uXXXX)
-    return preg_replace('/\\\\(?!(["\\\\\/bfnrt]|u[0-9a-fA-F]{4}))/', '\\\\\\\\', $jsonStr) ?? $jsonStr;
+    // First protect valid LaTeX commands starting with t/r/b/f/n so json_decode never turns \tau -> <TAB>au or \frac -> <FF>rac
+    $protected = preg_replace(
+        '/(?<!\\\\)\\\\(?=(?:frac|forall|theta|tau|tan|times|text|tilde|to\b|top\b|triangle|rightarrow|rho|right|beta|bar|binom|begin|nu|nabla|neq|not\b|nparallel))/u',
+        '\\\\\\\\',
+        $jsonStr
+    ) ?? $jsonStr;
+    // Escape any remaining invalid single backslash escapes (not \" \\ \/ \b \f \n \r \t \uXXXX)
+    return preg_replace('/\\\\(?!(["\\\\\/bfnrt]|u[0-9a-fA-F]{4}))/', '\\\\\\\\', $protected) ?? $protected;
 }
 
 function safe_json_decode_with_latex_repair(string $raw)
 {
     $clean = clean_json_fence($raw);
-    $decoded = json_decode($clean, true);
+    $preRepaired = repair_json_latex_escapes($clean);
+    $decoded = json_decode($preRepaired, true);
     if (json_last_error() === JSON_ERROR_NONE) {
         return $decoded;
     }
-    $repaired = repair_json_latex_escapes($clean);
-    $decoded = json_decode($repaired, true);
+    $decoded = json_decode($clean, true);
     if (json_last_error() === JSON_ERROR_NONE) {
         return $decoded;
     }
@@ -233,6 +243,41 @@ function compute_question_hash(array $q): string
     return hash('sha256', implode('||', $parts));
 }
 
+function extract_markdown_images(string $segment): array
+{
+    $urls = [];
+    if (preg_match_all('/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/i', $segment, $m)) {
+        foreach ($m[1] as $u) {
+            $urls[] = trim($u);
+        }
+    }
+    if (preg_match_all('/<img[^>]+src=["\'](https?:\/\/[^"\']+)["\']/i', $segment, $m2)) {
+        foreach ($m2[1] as $u) {
+            $urls[] = trim($u);
+        }
+    }
+    return array_values(array_unique(array_filter($urls)));
+}
+
+function is_heading_only_block(string $block): bool
+{
+    $lines = array_values(array_filter(array_map('trim', explode("\n", trim($block))), static fn(string $l): bool => $l !== '' && !preg_match('/^---+\s*$/', $l)));
+    if (empty($lines)) {
+        return true;
+    }
+    // Every line is a markdown heading (# Title, ## CHPTER 14, ### Practice: ...) or bold section banner without numbered MCQ or options
+    $hasQuestionMarker = preg_match('/(?:^|\n)\s*(?:\*{0,2}(?:Q(?:uestion)?\.?\s*\d+|\d+\s*[.)])|\([A-D1-4]\))/im', $block) === 1;
+    if ($hasQuestionMarker) {
+        return false;
+    }
+    foreach ($lines as $line) {
+        if (!preg_match('/^#{1,6}\s+/', $line) && !preg_match('/^\*\*[^*]{2,80}\*\*$/', $line)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function split_markdown_into_segments(string $content): array
 {
     $normalized = str_replace(["\r\n", "\r"], "\n", trim($content));
@@ -240,20 +285,40 @@ function split_markdown_into_segments(string $content): array
         return [];
     }
 
-    $pattern = '/(?=^\s*(?:\*{0,2}(?:Q(?:uestion)?\s*\d+|\d+\s*[.)]))\s*)/im';
-    $parts = preg_split($pattern, $normalized, -1, PREG_SPLIT_NO_EMPTY);
-    if (!is_array($parts) || count($parts) <= 1) {
-        return [$normalized];
+    // Prefer explicit "## Question N" headers if present
+    if (preg_match('/^##\s*Question\s+\d+\b/im', $normalized) === 1) {
+        $parts = preg_split('/(?=(?:^|\n)##\s*Question\s+\d+\b)/i', $normalized, -1, PREG_SPLIT_NO_EMPTY);
+    } elseif (preg_match('/\n\s*---+\s*\n/', $normalized) === 1) {
+        $parts = preg_split('/\n\s*---+\s*\n/', $normalized);
+    } else {
+        // Split on numbered question headers (1., 1), **1., Q1., Q.1) or markdown section headings
+        $parts = preg_split('/(?=^\s*(?:\*{0,2}(?:Q(?:uestion)?\.?\s*\d+|\d+\s*[.)])|#{1,3}\s+(?:Practice|Topic|Section|Chapter|Chp?ter)\b))/im', $normalized, -1, PREG_SPLIT_NO_EMPTY);
+    }
+
+    if (!is_array($parts) || count($parts) === 0) {
+        return is_heading_only_block($normalized) ? [] : [$normalized];
     }
 
     $segments = [];
+    $pendingHeading = '';
     foreach ($parts as $p) {
         $trim = trim($p);
-        if ($trim !== '' && mb_strlen($trim, 'UTF-8') > 5) {
-            $segments[] = $trim;
+        if ($trim === '' || mb_strlen($trim, 'UTF-8') <= 3) {
+            continue;
         }
+        if (is_heading_only_block($trim)) {
+            $cleanHeading = trim(preg_replace('/^#{1,6}\s*/m', '', $trim) ?? $trim);
+            $pendingHeading = $pendingHeading !== '' ? ($pendingHeading . ' | ' . $cleanHeading) : $cleanHeading;
+            continue;
+        }
+        if ($pendingHeading !== '') {
+            $trim = "[Section/Practice Context: {$pendingHeading}]\n" . $trim;
+            $pendingHeading = '';
+        }
+        $segments[] = $trim;
     }
-    return count($segments) > 0 ? $segments : [$normalized];
+
+    return count($segments) > 0 ? $segments : (is_heading_only_block($normalized) ? [] : [$normalized]);
 }
 
 function parse_batch_source_items(string $sourceContent, string $fallbackChapter): array

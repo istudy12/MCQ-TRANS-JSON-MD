@@ -57,13 +57,57 @@ function gemini_list_models(string $apiKey): array
     return !empty($models) ? array_values(array_unique($models)) : PREFERRED_MODEL_ORDER;
 }
 
+function fetch_image_inline_parts(array $urls, int $maxImages = 2): array
+{
+    $parts = [];
+    foreach (array_slice($urls, 0, $maxImages) as $url) {
+        if (!preg_match('#^https?://#i', $url)) {
+            continue;
+        }
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS => 3,
+            CURLOPT_TIMEOUT => 8,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_USERAGENT => 'SME-NCERT-Studio/1.0',
+        ]);
+        $bytes = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $ctype = strtolower((string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE));
+        curl_close($ch);
+
+        if (!is_string($bytes) || $bytes === '' || $code >= 400 || strlen($bytes) > 4 * 1024 * 1024) {
+            continue;
+        }
+        $mime = 'image/jpeg';
+        if (str_contains($ctype, 'png') || str_ends_with(strtolower(parse_url($url, PHP_URL_PATH) ?: ''), '.png')) {
+            $mime = 'image/png';
+        } elseif (str_contains($ctype, 'webp')) {
+            $mime = 'image/webp';
+        } elseif (str_contains($ctype, 'gif')) {
+            $mime = 'image/gif';
+        }
+        $parts[] = [
+            'inlineData' => [
+                'mimeType' => $mime,
+                'data' => base64_encode($bytes),
+            ],
+        ];
+    }
+    return $parts;
+}
+
 function gemini_generate_smart(
     PDO $pdo,
     string $preferredModel,
     string $prompt,
     string $systemInstruction = '',
     bool $jsonOutput = false,
-    ?string $overrideApiKey = null
+    ?string $overrideApiKey = null,
+    array $extraParts = []
 ): array {
     $apiKey = trim((string)($overrideApiKey ?? get_effective_api_key($pdo)));
     if ($apiKey === '') {
@@ -74,6 +118,8 @@ function gemini_generate_smart(
         [$preferredModel, get_setting($pdo, 'default_model', DEFAULT_TRANSLATION_MODEL)],
         PREFERRED_MODEL_ORDER
     ))));
+
+    $userParts = array_merge([['text' => $prompt]], $extraParts);
 
     $lastError = null;
     foreach ($candidates as $modelName) {
@@ -86,11 +132,11 @@ function gemini_generate_smart(
             'contents' => [
                 [
                     'role' => 'user',
-                    'parts' => [['text' => $prompt]],
+                    'parts' => $userParts,
                 ],
             ],
             'generationConfig' => [
-                'temperature' => 0.2,
+                'temperature' => 0.15,
             ],
         ];
         if ($systemInstruction !== '') {
@@ -118,7 +164,16 @@ function gemini_generate_smart(
             $lastError = $e;
             $code = (int)$e->getCode();
             $msg = strtolower($e->getMessage());
-            $retryable = ($code === 404 || $code === 429 || str_contains($msg, 'not found') || str_contains($msg, 'quota'));
+            $retryable = (
+                in_array($code, [404, 429, 500, 502, 503, 504], true) ||
+                str_contains($msg, 'not found') ||
+                str_contains($msg, 'quota') ||
+                str_contains($msg, 'high demand') ||
+                str_contains($msg, 'overloaded') ||
+                str_contains($msg, 'unavailable') ||
+                str_contains($msg, 'try again') ||
+                str_contains($msg, 'temporarily')
+            );
             if (!$retryable) {
                 throw $e;
             }
@@ -130,9 +185,30 @@ function gemini_generate_smart(
 
 function sme_system_instruction(): string
 {
-    return 'You are a senior Subject Matter Expert (SME) for GCERT, GSEB, NCERT, NEET, and JEE Physics, Chemistry, Biology, and Mathematics. '
-        . 'Always return accurate step-by-step academic explanations in clean MathJax LaTeX ($...$, $$...$$, $\\ce{...}$ for chemical equations), '
-        . 'ensure all subscripts/superscripts use curly braces ($10^{-4}$), use <br> for step line breaks, and adhere strictly to requested JSON formatting.';
+    return "You are an elite Subject Matter Expert (SME) and Author for NCERT, GCERT, GSEB, NEET, JEE, KCET, and EAPCET entrance exams.\n"
+        . "Your task is to analyze MCQs, verify the physics/chemistry/biology/math logic step-by-step, and output a structured solution bank adhering strictly to the national NEET/JEE standard JSON schema.\n\n"
+        . "SCHEMA SPECIFICATION (MANDATORY FOR EACH QUESTION):\n"
+        . "- \"question\": Exact question stem (excluding options). Preserve <strong>Assertion : </strong> / <strong>Reason : </strong> if present. NEVER add editorial notes like '*(Note: ...)*' or invent sample/placeholder questions.\n"
+        . "- \"question_images\": Array of image URLs present in the question (empty array [] if none).\n"
+        . "- \"option1\", \"option2\", \"option3\", \"option4\": Clean text of options 1/(A) to 4/(D) without duplicating option labels.\n"
+        . "- \"option1_images\"..\"option4_images\": Array of option image URLs ([] if none).\n"
+        . "- \"Answer\": Correct option number strictly as \"1\", \"2\", \"3\", or \"4\" (verify calculation and match against the 4 options).\n"
+        . "- \"Explanation\": Clear step-by-step NCERT-aligned derivation with clean LaTeX ($...$) and HTML <br> line breaks.\n"
+        . "- \"explanation_images\": []\n"
+        . "- \"course\": e.g. \"NEET, JEE, NCERT\"\n"
+        . "- \"subjectname\": \"PHYSICS\", \"CHEMISTRY\", \"BIOLOGY\", or \"MATHEMATICS\" in uppercase.\n"
+        . "- \"chapter\": NCERT Chapter name.\n"
+        . "- \"practice\": Specific topic / practice section name (from [Section/Practice Context] if provided, never \"Yes\").\n"
+        . "- \"subtopic\": Specific concept subtopic.\n"
+        . "- \"medium\": \"English\" or \"ગુજરાતી\".\n"
+        . "- \"difficulty\": \"Easy\", \"Medium\", or \"Hard\".\n"
+        . "- \"category\": \"Numerical\", \"Assertion and Reason\", \"Conceptual\", or \"Theoretical\".\n"
+        . "- \"question_type\": \"MCQs\".\n"
+        . "- \"marks\": \"4\".\n\n"
+        . "PROACTIVE LATEX & JSON ESCAPING RULES:\n"
+        . "- Use \\\\underline{\\\\hspace{3em}} inside math mode for fill-in-the-blanks; use \\\\AA for Angstrom; always wrap subscripts/superscripts in curly braces ($10^{-4}$, $x_{2}$).\n"
+        . "- Use \\\\ce{...} ONLY for real chemical formulas/equations (e.g., $\\\\ce{H2SO4}$, $\\\\ce{CO2}$). NEVER wrap Physics variables like $V_0$, $p\\\\text{-}n$, $I\\\\text{-}V$, $R$ inside \\\\ce{...}.\n"
+        . "- DOUBLE-ESCAPE EVERY LaTeX backslash inside JSON strings (e.g., \"\\\\\\\\tau\", \"\\\\\\\\theta\", \"\\\\\\\\frac{a}{b}\", \"\\\\\\\\mu_{e}\") so JSON parsing never turns \\\\tau into a TAB character.";
 }
 
 function gcert_gseb_ncert_translation_instruction(): string
@@ -358,20 +434,36 @@ function solve_markdown_questions(
         default => '5. Solution language must match question language (set medium to "English" or "ગુજરાતી").',
     };
 
-    $prompt = "Analyze this NCERT/NEET/JEE content and provide full solutions with options in JSON.\n"
-        . "1. Replace ALL instances of '\\myline' or '\\mc' with '$\\underline{\\quad\\quad}$'.\n"
-        . "2. Format Angstrom symbols as '$\\AA$'.\n"
-        . "3. STRICTLY ensure all LaTeX subscripts/superscripts use curly braces (e.g., $10^{-4}$).\n"
-        . "4. Wrap chemical formulas in '$\\ce{...}$'.\n"
+function build_mcq_solve_prompt(
+    string $markdownContent,
+    string $targetMedium = 'auto',
+    string $fallbackChapter = 'NEET/JEE Chapter Analysis',
+    array $extractedImages = []
+): string {
+    $languageRule = match ($targetMedium) {
+        'English' => '5. Write question, options, and Explanation in academic English (medium: "English").',
+        'ગુજરાતી' => '5. Write question, options, and Explanation in standard GCERT/NCERT Gujarati (medium: "ગુજરાતી").',
+        default => '5. Solution language must match question language (set medium to "English" or "ગુજરાતી").',
+    };
+    $imgNote = !empty($extractedImages)
+        ? "8. Source diagram URLs attached above/below: " . implode(', ', $extractedImages) . ". Put them in \"question_images\" (or optionX_images if inside an option), remove raw ![]() markdown from \"question\" text, inspect any attached image carefully before answering, and NEVER invent parenthetical '*(Note: ...)*' disclaimers in \"question\".\n"
+        : "8. NEVER invent sample/placeholder questions if an input block lacks an actual question, and NEVER alter the question stem by inserting editorial notes.\n";
+
+    return "Analyze this NCERT/GCERT/NEET/JEE content (Context chapter: {$fallbackChapter}) and return exact solutions in JSON.\n"
+        . "1. Replace ALL '\\myline', '\\mc', or '$\\_\\_\\_\\_$' blanks with '$\\underline{\\hspace{3em}}$'.\n"
+        . "2. Format Angstrom symbols as '$\\AA$' and wrap multi-char/signed subscripts & superscripts in curly braces (e.g., $10^{-4}$, $x_{2}$).\n"
+        . "3. Double-escape EVERY LaTeX backslash inside JSON strings (e.g., \"\\\\tau\", \"\\\\theta\", \"\\\\frac{a}{b}\") so \\tau never turns into a TAB.\n"
+        . "4. Use '$\\ce{...}$' ONLY for actual chemical formulas/equations; NEVER wrap Physics symbols ($V_{0}$, $p\\text{-}n$, $I\\text{-}V$) in \\ce{...}.\n"
         . "{$languageRule}\n"
-        . "6. Provide option1, option2, option3, option4 separately, and set Answer to \"1\", \"2\", \"3\", or \"4\".\n"
-        . "7. Detail step-by-step NCERT logic in Explanation with <br> line breaks.\n"
-        . "Return JSON object: {\"chapterName\": string, \"questions\": [{question, option1, option2, option3, option4, Answer, Explanation, course, subjectname, chapter, practice, subtopic, medium, difficulty, category, question_type, marks}]}.\n\n"
+        . "6. Extract option1, option2, option3, option4 cleanly (without option letters), verify calculations step-by-step FIRST, and set \"Answer\" strictly to \"1\", \"2\", \"3\", or \"4\".\n"
+        . "7. Detail clear step-by-step NCERT-aligned logic in \"Explanation\" using <br> line breaks.\n"
+        . $imgNote
+        . "Return JSON object: {\"chapterName\": string, \"questions\": [{question, question_images, option1, option1_images, option2, option2_images, option3, option3_images, option4, option4_images, Answer, Explanation, explanation_images, course, subjectname, chapter, practice, subtopic, medium, difficulty, category, question_type, marks}]}.\n\n"
         . "Content:\n\n" . $markdownContent;
+}
 
-    $aiRes = gemini_generate_smart($pdo, $solverModel, $prompt, sme_system_instruction(), true);
-    $parsed = safe_json_decode_with_latex_repair($aiRes['text']);
-
+function finalize_solved_mcq_list(array $parsed, string $fallbackChapter, string $modelUsed, array $extractedImages): array
+{
     $chap = (string)($parsed['chapterName'] ?? $fallbackChapter);
     $rawQs = $parsed['questions'] ?? [];
     if (!is_array($rawQs) && is_array($parsed) && array_is_list($parsed)) {
@@ -379,11 +471,18 @@ function solve_markdown_questions(
     }
 
     $normalized = [];
+    $qCount = is_array($rawQs) ? count($rawQs) : 0;
     foreach ($rawQs as $idx => $q) {
         if (is_array($q)) {
             $rec = normalize_question_record($q, $idx, $chap);
+            // Strip raw markdown image tag from question stem if image URL is preserved in question_images
+            $rec['question'] = trim((string)(preg_replace('/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/i', '', $rec['question']) ?? $rec['question']));
+            if ($qCount === 1 && !empty($extractedImages)) {
+                $mergedImgs = array_values(array_unique(array_merge($rec['question_images'], $extractedImages)));
+                $rec['question_images'] = $mergedImgs;
+            }
             $rec['provider'] = 'gemini-api';
-            $rec['model'] = $aiRes['modelUsed'];
+            $rec['model'] = $modelUsed;
             $normalized[] = $rec;
         }
     }
@@ -391,8 +490,136 @@ function solve_markdown_questions(
     return [
         'chapterName' => $chap,
         'questions' => $normalized,
-        'modelUsed' => $aiRes['modelUsed'],
+        'modelUsed' => $modelUsed,
     ];
+}
+
+function solve_markdown_questions(
+    PDO $pdo,
+    string $markdownContent,
+    string $solverModel,
+    string $targetMedium = 'auto',
+    string $fallbackChapter = 'NEET/JEE Chapter Analysis'
+): array {
+    if (is_heading_only_block($markdownContent)) {
+        return [
+            'chapterName' => $fallbackChapter,
+            'questions' => [],
+            'modelUsed' => $solverModel,
+        ];
+    }
+
+    $extractedImgs = extract_markdown_images($markdownContent);
+    $extraParts = !empty($extractedImgs) ? fetch_image_inline_parts($extractedImgs, 2) : [];
+    $prompt = build_mcq_solve_prompt($markdownContent, $targetMedium, $fallbackChapter, $extractedImgs);
+
+    $aiRes = gemini_generate_smart($pdo, $solverModel, $prompt, sme_system_instruction(), true, null, $extraParts);
+    $parsed = safe_json_decode_with_latex_repair($aiRes['text']);
+
+    return finalize_solved_mcq_list(is_array($parsed) ? $parsed : [], $fallbackChapter, $aiRes['modelUsed'], $extractedImgs);
+}
+
+function solve_markdown_wave_parallel(
+    PDO $pdo,
+    array $segmentsByKey,
+    string $solverModel,
+    string $targetMedium = 'auto',
+    string $fallbackChapter = 'NEET/JEE Chapter Analysis'
+): array {
+    $apiKey = get_effective_api_key($pdo);
+    if ($apiKey === '') {
+        throw new RuntimeException("Gemini API key is not configured. Click 'Setup API' or open Admin & Settings to save your GEMINI_API_KEY.");
+    }
+
+    $workingModel = gemini_resolve_working_model($pdo, $solverModel, $apiKey);
+    $endpoint = sprintf(
+        'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s',
+        rawurlencode($workingModel),
+        urlencode($apiKey)
+    );
+
+    $mh = curl_multi_init();
+    $handles = [];
+    $metaByKey = [];
+
+    foreach ($segmentsByKey as $key => $segText) {
+        if (is_heading_only_block($segText)) {
+            continue;
+        }
+        $extractedImgs = extract_markdown_images($segText);
+        $extraParts = !empty($extractedImgs) ? fetch_image_inline_parts($extractedImgs, 2) : [];
+        $prompt = build_mcq_solve_prompt($segText, $targetMedium, $fallbackChapter, $extractedImgs);
+
+        $body = [
+            'contents' => [['role' => 'user', 'parts' => array_merge([['text' => $prompt]], $extraParts)]],
+            'systemInstruction' => ['parts' => [['text' => sme_system_instruction()]]],
+            'generationConfig' => [
+                'temperature' => 0.15,
+                'responseMimeType' => 'application/json',
+            ],
+        ];
+
+        $ch = curl_init($endpoint);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST => true,
+            CURLOPT_TIMEOUT => 45,
+            CURLOPT_CONNECTTIMEOUT => 12,
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+            CURLOPT_POSTFIELDS => json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            CURLOPT_SSL_VERIFYPEER => true,
+        ]);
+        curl_multi_add_handle($mh, $ch);
+        $handles[$key] = $ch;
+        $metaByKey[$key] = ['text' => $segText, 'images' => $extractedImgs];
+    }
+
+    if (!empty($handles)) {
+        do {
+            $status = curl_multi_exec($mh, $running);
+            if ($running) {
+                curl_multi_select($mh, 1.0);
+            }
+        } while ($running > 0 && $status === CURLM_OK);
+    }
+
+    $results = [];
+    foreach ($handles as $key => $ch) {
+        $rawBody = curl_multi_getcontent($ch);
+        $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_multi_remove_handle($mh, $ch);
+        curl_close($ch);
+
+        $solvedItem = null;
+        if (is_string($rawBody) && $rawBody !== '' && $httpCode < 400) {
+            $decoded = json_decode($rawBody, true);
+            $txt = '';
+            foreach (($decoded['candidates'][0]['content']['parts'] ?? []) as $p) {
+                if (isset($p['text'])) {
+                    $txt .= (string)$p['text'];
+                }
+            }
+            if ($txt !== '') {
+                try {
+                    $parsed = safe_json_decode_with_latex_repair($txt);
+                    if (is_array($parsed)) {
+                        $solvedItem = finalize_solved_mcq_list($parsed, $fallbackChapter, $workingModel, $metaByKey[$key]['images']);
+                    }
+                } catch (Throwable $e) {
+                    $solvedItem = null;
+                }
+            }
+        }
+
+        // Fallback cleanly per item via gemini_generate_smart (handles 503/429/404 model cascade)
+        if ($solvedItem === null) {
+            $solvedItem = solve_markdown_questions($pdo, $metaByKey[$key]['text'], $solverModel, $targetMedium, $fallbackChapter);
+        }
+        $results[$key] = $solvedItem;
+    }
+
+    curl_multi_close($mh);
+    return $results;
 }
 
 function group_segments_into_chunks(array $segments, int $maxChars = 5500): array
