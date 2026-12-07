@@ -25,9 +25,12 @@ function load_db_config(): array
     ];
 }
 
-function get_pdo(): PDO
+function get_pdo(bool $forceReconnect = false): PDO
 {
     static $pdo = null;
+    if ($forceReconnect) {
+        $pdo = null;
+    }
     if ($pdo instanceof PDO) {
         return $pdo;
     }
@@ -50,11 +53,22 @@ function get_pdo(): PDO
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
         ]);
+        @$pdo->exec('SET SESSION wait_timeout = 300');
     } catch (Throwable $e) {
         fail_out('MySQL connection failed: ' . $e->getMessage(), 503);
     }
 
     return $pdo;
+}
+
+function ensure_pdo_alive(PDO $pdo): PDO
+{
+    try {
+        $pdo->query('SELECT 1');
+        return $pdo;
+    } catch (Throwable $e) {
+        return get_pdo(true);
+    }
 }
 
 function get_db_label(): string

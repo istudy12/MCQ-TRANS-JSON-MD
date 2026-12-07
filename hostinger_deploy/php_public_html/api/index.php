@@ -453,6 +453,7 @@ if ($method === 'POST' && $path === '/translate/batch') {
         'bilingualPairs' => $pairs,
     ];
 
+    $pdo = ensure_pdo_alive($pdo);
     $ins = $pdo->prepare(
         'INSERT INTO mcq_batches (file_name, chapter_name, course_id, subject_id, chapter_id, course_name, mode, direction, subject, total_questions, cache_hits, status, processed_count, total_count, gemini_hits, active_engines, created_by_user_id, created_by_name, source_content, payload_json)
          VALUES (?, ?, ?, ?, ?, ?, "translate", ?, ?, ?, 0, "completed", ?, ?, ?, "gemini-api", ?, ?, ?, ?)'
@@ -499,6 +500,7 @@ if ($method === 'POST' && $path === '/translate/document') {
     $isJson = str_ends_with(strtolower($fileName), '.json') || ($in['fileType'] ?? '') === 'json';
 
     $res = gemini_translate_document_chunked($pdo, $content, $direction, $subject, $model, !empty($in['bypassCache']));
+    $pdo = ensure_pdo_alive($pdo);
     $fileType = $isJson ? 'json' : 'md';
     $chapName = trim((string)($in['chapterName'] ?? '')) ?: preg_replace('/\.(md|markdown|json)$/i', '', $fileName);
     $courseId = isset($in['courseId']) && $in['courseId'] ? (int)$in['courseId'] : null;
@@ -525,6 +527,7 @@ if ($method === 'POST' && $path === '/translate/document') {
         'elapsedMs' => $res['elapsedMs'],
     ];
 
+    $pdo = ensure_pdo_alive($pdo);
     $ins = $pdo->prepare(
         'INSERT INTO mcq_batches (file_name, chapter_name, course_id, subject_id, chapter_id, course_name, mode, direction, subject, total_questions, cache_hits, status, processed_count, total_count, gemini_hits, active_engines, created_by_user_id, created_by_name, source_content, payload_json)
          VALUES (?, ?, ?, ?, ?, ?, "translate-doc", ?, ?, 0, ?, "completed", ?, ?, ?, "gemini-api", ?, ?, ?, ?)'
@@ -578,6 +581,7 @@ if ($method === 'POST' && ($path === '/process' || $path === '/gemini/process'))
     $chapFallback = (string)($in['chapterName'] ?? 'NEET/JEE Chapter Analysis');
 
     $solved = solve_markdown_questions($pdo, $md, $solverModel, $targetMedium, $chapFallback);
+    $pdo = ensure_pdo_alive($pdo);
     $questions = $solved['questions'];
     $pairs = [];
 
@@ -585,6 +589,7 @@ if ($method === 'POST' && ($path === '/process' || $path === '/gemini/process'))
         $translatedQs = [];
         foreach ($questions as $q) {
             $tr = translate_mcq_question($pdo, $q, $direction, $q['subjectname'] ?: 'GENERAL', $transModel);
+            $pdo = ensure_pdo_alive($pdo);
             $en = $direction === 'en-to-gu' ? $q : $tr;
             $gu = $direction === 'en-to-gu' ? $tr : $q;
             save_mcq_solution($pdo, $tr, $direction === 'en-to-gu' ? 'gu' : 'en', ['en' => $en, 'gu' => $gu], $in);
@@ -614,6 +619,7 @@ if ($method === 'POST' && ($path === '/process' || $path === '/gemini/process'))
         'bilingualPairs' => !empty($pairs) ? $pairs : null,
     ];
 
+    $pdo = ensure_pdo_alive($pdo);
     $ins = $pdo->prepare(
         'INSERT INTO mcq_batches (file_name, chapter_name, course_id, subject_id, chapter_id, course_name, mode, direction, subject, total_questions, cache_hits, status, processed_count, total_count, gemini_hits, active_engines, created_by_user_id, created_by_name, source_content, payload_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, "completed", ?, ?, ?, "gemini-api", ?, ?, ?, ?)'
@@ -977,6 +983,7 @@ if (preg_match('#^/batches/(\d+)/status$#', $path, $m) && $method === 'GET') {
                     'auto',
                     (string)$row['chapter_name']
                 );
+                $pdo = ensure_pdo_alive($pdo);
             }
 
             foreach ($advancedIndices as $idxKey) {
@@ -985,6 +992,7 @@ if (preg_match('#^/batches/(\d+)/status$#', $path, $m) && $method === 'GET') {
                     $q = $jsonSlice[$idxKey];
                     if ($mode === 'translate' || $mode === 'solve-and-translate') {
                         $tr = translate_mcq_question($pdo, $q, $direction, $q['subjectname'] ?: (string)$row['subject'], $model);
+                        $pdo = ensure_pdo_alive($pdo);
                         $en = $direction === 'en-to-gu' ? $q : $tr;
                         $gu = $direction === 'en-to-gu' ? $tr : $q;
                         save_mcq_solution($pdo, $tr, $direction === 'en-to-gu' ? 'gu' : 'en', ['en' => $en, 'gu' => $gu], $payload);
@@ -992,6 +1000,7 @@ if (preg_match('#^/batches/(\d+)/status$#', $path, $m) && $method === 'GET') {
                         $newQuestions[] = $tr;
                     } else {
                         $solved = solve_markdown_questions($pdo, (string)$q['question'], $model, 'auto', (string)$row['chapter_name']);
+                        $pdo = ensure_pdo_alive($pdo);
                         $newQuestions = !empty($solved['questions']) ? $solved['questions'] : [$q];
                         foreach ($newQuestions as $sq) {
                             save_mcq_solution($pdo, $sq, ($sq['medium'] ?? '') === 'ગુજરાતી' ? 'gu' : 'en', null, $payload);
@@ -1001,12 +1010,14 @@ if (preg_match('#^/batches/(\d+)/status$#', $path, $m) && $method === 'GET') {
                     foreach (($solvedByCursor[$idxKey]['questions'] ?? []) as $sq) {
                         if ($mode === 'solve-and-translate') {
                             $tr = translate_mcq_question($pdo, $sq, $direction, $sq['subjectname'] ?: (string)$row['subject'], $model);
+                            $pdo = ensure_pdo_alive($pdo);
                             $en = $direction === 'en-to-gu' ? $sq : $tr;
                             $gu = $direction === 'en-to-gu' ? $tr : $sq;
                             save_mcq_solution($pdo, $tr, $direction === 'en-to-gu' ? 'gu' : 'en', ['en' => $en, 'gu' => $gu], $payload);
                             $payload['bilingualPairs'][] = ['en' => $en, 'gu' => $gu, 'cacheHit' => false];
                             $newQuestions[] = $tr;
                         } else {
+                            $pdo = ensure_pdo_alive($pdo);
                             save_mcq_solution($pdo, $sq, ($sq['medium'] ?? '') === 'ગુજરાતી' ? 'gu' : 'en', null, $payload);
                             $newQuestions[] = $sq;
                         }
@@ -1028,6 +1039,7 @@ if (preg_match('#^/batches/(\d+)/status$#', $path, $m) && $method === 'GET') {
             $errorMsg = $e->getMessage();
         }
 
+        $pdo = ensure_pdo_alive($pdo);
         $upd = $pdo->prepare(
             'UPDATE mcq_batches SET status = ?, processed_count = ?, total_questions = ?, gemini_hits = ?, cache_hits = ?, error_msg = ?, payload_json = ? WHERE id = ?'
         );

@@ -319,6 +319,7 @@ function translate_text_hybrid(
         . "Text:\n" . $cleanText;
 
     $aiRes = gemini_generate_smart($pdo, $model, $prompt, gcert_gseb_ncert_translation_instruction(), true);
+    $pdo = ensure_pdo_alive($pdo);
     $parsed = safe_json_decode_with_latex_repair($aiRes['text']);
     $translated = sanitize_mathjax_text((string)($parsed['translatedText'] ?? ''));
     if ($translated === '') {
@@ -405,6 +406,7 @@ function translate_mcq_question(
         . json_encode($sourceFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
     $aiRes = gemini_generate_smart($pdo, $model, $prompt, gcert_gseb_ncert_translation_instruction(), true);
+    $pdo = ensure_pdo_alive($pdo);
     $parsed = safe_json_decode_with_latex_repair($aiRes['text']);
 
     $translated = $q;
@@ -777,6 +779,8 @@ function gemini_translate_document_chunked(
                 curl_multi_select($mh, 1.0);
             }
         } while ($running > 0 && $status === CURLM_OK);
+
+        $pdo = ensure_pdo_alive($pdo);
 
         foreach ($handles as $idx => $ch) {
             $body = curl_multi_getcontent($ch);
