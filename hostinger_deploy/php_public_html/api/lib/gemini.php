@@ -421,19 +421,6 @@ function translate_mcq_question(
     return $translated;
 }
 
-function solve_markdown_questions(
-    PDO $pdo,
-    string $markdownContent,
-    string $solverModel,
-    string $targetMedium = 'auto',
-    string $fallbackChapter = 'NEET/JEE Chapter Analysis'
-): array {
-    $languageRule = match ($targetMedium) {
-        'English' => '5. Write question, options, and Explanation in academic English (medium: "English").',
-        'ગુજરાતી' => '5. Write question, options, and Explanation in standard NCERT Gujarati (medium: "ગુજરાતી").',
-        default => '5. Solution language must match question language (set medium to "English" or "ગુજરાતી").',
-    };
-
 function build_mcq_solve_prompt(
     string $markdownContent,
     string $targetMedium = 'auto',
