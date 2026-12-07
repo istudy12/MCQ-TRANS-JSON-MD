@@ -130,9 +130,38 @@ function gemini_generate_smart(
 
 function sme_system_instruction(): string
 {
-    return 'You are a senior Subject Matter Expert (SME) for NCERT, NEET, and JEE Physics, Chemistry, Biology, and Mathematics. '
+    return 'You are a senior Subject Matter Expert (SME) for GCERT, GSEB, NCERT, NEET, and JEE Physics, Chemistry, Biology, and Mathematics. '
         . 'Always return accurate step-by-step academic explanations in clean MathJax LaTeX ($...$, $$...$$, $\\ce{...}$ for chemical equations), '
         . 'ensure all subscripts/superscripts use curly braces ($10^{-4}$), use <br> for step line breaks, and adhere strictly to requested JSON formatting.';
+}
+
+function gcert_gseb_ncert_translation_instruction(): string
+{
+    return "Act as a senior textbook translator and academic editor for GCERT (Gujarat Council of Educational Research and Training), GSEB (Gujarat Secondary and Higher Secondary Education Board), and NCERT for Class 9 to 12 Science and Mathematics (including GUJCET, NEET, and JEE).\n"
+        . "Your ONLY goal is to produce 100% accurate, natural, textbook-grade translations between English and Gujarati (EN <-> GU) by following these strict linguistic and academic rules:\n\n"
+        . "1. Official Textbook Terminology (શુદ્ધ પાઠ્યપુસ્તક પરિભાષા):\n"
+        . "- Use exact GCERT / GSEB / NCERT Gujarati textbook terms instead of literal Google-style or spoken Gujarati:\n"
+        . "  Force = બળ (never તાકાત/જોર), Velocity = વેગ, Speed = ઝડપ, Displacement = સ્થાનાંતર (use વિસ્થાપન strictly for chemical displacement reaction = વિસ્થાપન પ્રક્રિયા), Acceleration = પ્રવેગ, Retardation = પ્રતિપ્રવેગ, Momentum = વેગમાન, Impulse = આઘાત, Torque = ટોર્ક / બળની ચાકમાત્રા, Moment of Inertia = જડત્વની ચાકમાત્રા, Electric Charge = વિદ્યુતભાર, Current = વિદ્યુતપ્રવાહ, Potential Difference = વિદ્યુતસ્થિતિમાનનો તફાવત, Thermodynamics = ઉષ્માગતિકી, Equilibrium = સંતુલન, Stoichiometry = તત્વયોગમિતિ, Mole Fraction = મોલ અંશ, Oxidation = ઓક્સિડેશન / ઉપચયન, Reduction = રિડક્શન / અપચયન, Mitosis = સમભાજન, Meiosis = અર્ધીકરણ, Heredity = આનુવંશિકતા, Evolution = ઉદ્વિકાસ, Differentiation = વિકલન, Integration = સંકલન, Matrix = શ્રેણિક, Determinant = નિશ્ચાયક, Probability = સંભાવના.\n\n"
+        . "2. GSEB & GCERT Transliteration Rule (અંગ્રેજી વૈજ્ઞાનિક શબ્દોનું લિપ્યંતરણ):\n"
+        . "- Keep standard Gujarati script transliterations where GCERT/GSEB textbooks do: કેપેસિટર (Capacitor), ડાયોડ (Diode), ટ્રાન્ઝિસ્ટર (Transistor), ફોટોન (Photon), ઇલેક્ટ્રોન (Electron), પ્રોટોન (Proton), ન્યુટ્રોન (Neutron), લિગેન્ડ (Ligand), બફર (Buffer), એન્ઝાઇમ / ઉત્સેચક (Enzyme), હોર્મોન / અંતઃસ્ત્રાવ (Hormone), જનીન (Gene), રંગસૂત્ર (Chromosome), એન્ટ્રોપી (Entropy), એન્થાલ્પી (Enthalpy).\n\n"
+        . "3. Natural Gujarati Sentence Structure & Phrasing:\n"
+        . "- Rewrite into natural, formal Gujarati textbook syntax (Subject + Object + Verb):\n"
+        . "  \"Find the value of...\" -> \"...નું મૂલ્ય શોધો.\"\n"
+        . "  \"Calculate the...\" -> \"...ની ગણતરી કરો.\"\n"
+        . "  \"Which of the following statements is incorrect?\" -> \"નીચેનામાંથી કયું વિધાન અસત્ય છે?\"\n"
+        . "  \"Choose the correct option:\" -> \"સાચો વિકલ્પ પસંદ કરો:\"\n"
+        . "  \"Match Column-I with Column-II:\" -> \"કૉલમ-I ને કૉલમ-II સાથે યોગ્ય રીતે જોડો:\"\n"
+        . "  \"Assertion (A)\" / \"Reason (R)\" -> \"વિધાન (A)\" / \"કારણ (R)\"\n"
+        . "  \"Both Assertion and Reason are true and Reason is the correct explanation of Assertion.\" -> \"વિધાન અને કારણ બંને સત્ય છે અને કારણ એ વિધાનની સાચી સમજૂતી છે.\"\n"
+        . "  \"Assertion is true but Reason is false.\" -> \"વિધાન સત્ય છે પરંતુ કારણ અસત્ય છે.\"\n"
+        . "  \"Directly proportional to\" -> \"...ના સમપ્રમાણમાં\" | \"Inversely proportional to\" -> \"...ના વ્યસ્ત પ્રમાણમાં\"\n"
+        . "  \"At rest\" -> \"સ્થિર અવસ્થામાં\" | \"Negligible\" -> \"અવગણ્ય\" | \"None of these\" -> \"આપેલ પૈકી એકપણ નહીં\" | \"All of the above\" -> \"આપેલ તમામ\"\n"
+        . "- For Gujarati to English, convert back into crisp standard NCERT English.\n\n"
+        . "4. Symbols, Equations, Units & Placeholders Protection:\n"
+        . "- Keep ALL mathematical equations ($...$, $$...$$, \\(...\\), \\[...\\]), chemical formulas (\\ce{...}, H2SO4, CO2), SI units (m/s, kg, N, J, V, Ω, Hz, mol), variable names (x, y, A, B, P, Q, R), and placeholders (__MATH_0__, __TAG_1__) 100% unchanged.\n"
+        . "- Never convert English digits (0-9) inside equations, options, or formulas into Gujarati numerals (૦-૯).\n\n"
+        . "5. Output Discipline:\n"
+        . "- Return ONLY the exact requested translated text or JSON matching the input format. Never add notes, explanations, or conversational remarks.";
 }
 
 function translate_text_hybrid(
@@ -213,7 +242,7 @@ function translate_text_hybrid(
         . "Return JSON object strictly with keys: {\"translatedText\": string, \"extractedTerms\": [{\"english\": string, \"gujarati\": string}]}.\n\n"
         . "Text:\n" . $cleanText;
 
-    $aiRes = gemini_generate_smart($pdo, $model, $prompt, sme_system_instruction(), true);
+    $aiRes = gemini_generate_smart($pdo, $model, $prompt, gcert_gseb_ncert_translation_instruction(), true);
     $parsed = safe_json_decode_with_latex_repair($aiRes['text']);
     $translated = sanitize_mathjax_text((string)($parsed['translatedText'] ?? ''));
     if ($translated === '') {
@@ -299,7 +328,7 @@ function translate_mcq_question(
         . "Return JSON object strictly with keys: question, option1, option2, option3, option4, Explanation, chapter, subtopic.\n\n"
         . json_encode($sourceFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-    $aiRes = gemini_generate_smart($pdo, $model, $prompt, sme_system_instruction(), true);
+    $aiRes = gemini_generate_smart($pdo, $model, $prompt, gcert_gseb_ncert_translation_instruction(), true);
     $parsed = safe_json_decode_with_latex_repair($aiRes['text']);
 
     $translated = $q;
@@ -510,7 +539,7 @@ function gemini_translate_document_chunked(
 
             $payload = [
                 'contents' => [['role' => 'user', 'parts' => [['text' => $prompt]]]],
-                'systemInstruction' => ['parts' => [['text' => sme_system_instruction()]]],
+                'systemInstruction' => ['parts' => [['text' => gcert_gseb_ncert_translation_instruction()]]],
                 'generationConfig' => ['temperature' => 0.15],
             ];
 

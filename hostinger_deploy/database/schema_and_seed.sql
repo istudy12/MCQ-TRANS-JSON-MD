@@ -191,7 +191,7 @@ INSERT IGNORE INTO `chapters` (`id`, `subject_id`, `name`, `chapter_number`, `de
 (4, 1, 'Laws of Motion (ગતિના નિયમો)', 'Ch 04', 'Newton\'s laws, momentum conservation, and friction.'),
 (5, 5, 'Electric Charges and Fields', 'Ch 01', 'Coulomb\'s law, electric field lines, and Gauss\'s law.');
 
--- Master NCERT EN <-> GU Word Bank Seed (257 terms)
+-- Master NCERT EN <-> GU Word Bank Seed (268 terms)
 INSERT IGNORE INTO `glossary_terms` (`english_term`, `gujarati_term`, `english_norm`, `gujarati_norm`, `subject`, `ncert_class`, `chapter`, `verified`) VALUES
 ('Assertion', 'વિધાન', 'assertion', 'વિધાન', 'GENERAL', '11-12', 'MCQ Pattern', 1),
 ('Reason', 'કારણ', 'reason', 'કારણ', 'GENERAL', '11-12', 'MCQ Pattern', 1),
@@ -449,4 +449,15 @@ INSERT IGNORE INTO `glossary_terms` (`english_term`, `gujarati_term`, `english_n
 ('Ellipse', 'ઉપવલય', 'ellipse', 'ઉપવલય', 'MATHEMATICS', '11', 'Conic Sections', 1),
 ('Hyperbola', 'અતિવલય', 'hyperbola', 'અતિવલય', 'MATHEMATICS', '11', 'Conic Sections', 1),
 ('Tangent', 'સ્પર્શક', 'tangent', 'સ્પર્શક', 'MATHEMATICS', '12', 'Applications of Derivatives', 1),
-('Normal', 'અભિલંબ', 'normal', 'અભિલંબ', 'MATHEMATICS', '12', 'Applications of Derivatives', 1);
+('Normal', 'અભિલંબ', 'normal', 'અભિલંબ', 'MATHEMATICS', '12', 'Applications of Derivatives', 1),
+('At rest', 'સ્થિર અવસ્થામાં', 'at rest', 'સ્થિર અવસ્થામાં', 'PHYSICS', '11', 'Motion in a Straight Line', 1),
+('Negligible', 'અવગણ્ય', 'negligible', 'અવગણ્ય', 'GENERAL', '11-12', 'General Science', 1),
+('Impulse', 'આઘાત', 'impulse', 'આઘાત', 'PHYSICS', '11', 'Laws of Motion', 1),
+('Capacitor', 'કેપેસિટર', 'capacitor', 'કેપેસિટર', 'PHYSICS', '12', 'Electrostatic Potential and Capacitance', 1),
+('Diode', 'ડાયોડ', 'diode', 'ડાયોડ', 'PHYSICS', '12', 'Semiconductor Electronics', 1),
+('Transistor', 'ટ્રાન્ઝિસ્ટર', 'transistor', 'ટ્રાન્ઝિસ્ટર', 'PHYSICS', '12', 'Semiconductor Electronics', 1),
+('Photon', 'ફોટોન', 'photon', 'ફોટોન', 'PHYSICS', '12', 'Dual Nature of Radiation and Matter', 1),
+('Buffer', 'બફર', 'buffer', 'બફર', 'CHEMISTRY', '11', 'Equilibrium', 1),
+('Chemical Displacement Reaction', 'વિસ્થાપન પ્રક્રિયા', 'chemical displacement reaction', 'વિસ્થાપન પ્રક્રિયા', 'CHEMISTRY', '10-11', 'Chemical Reactions', 1),
+('Heredity', 'આનુવંશિકતા', 'heredity', 'આનુવંશિકતા', 'BIOLOGY', '12', 'Principles of Inheritance and Variation', 1),
+('Evolution', 'ઉદ્વિકાસ', 'evolution', 'ઉદ્વિકાસ', 'BIOLOGY', '12', 'Evolution', 1);

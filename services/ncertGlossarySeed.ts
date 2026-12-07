@@ -283,4 +283,19 @@ export const NCERT_MASTER_GLOSSARY: SeedGlossaryEntry[] = [
   { english: 'Hyperbola', gujarati: 'અતિવલય', subject: 'MATHEMATICS', ncertClass: '11', chapter: 'Conic Sections' },
   { english: 'Tangent', gujarati: 'સ્પર્શક', subject: 'MATHEMATICS', ncertClass: '12', chapter: 'Applications of Derivatives' },
   { english: 'Normal', gujarati: 'અભિલંબ', subject: 'MATHEMATICS', ncertClass: '12', chapter: 'Applications of Derivatives' },
+
+  // =========================================================================
+  // 6. GCERT / GSEB OFFICIAL PHRASING & TRANSLITERATION ADDITIONS
+  // =========================================================================
+  { english: 'At rest', gujarati: 'સ્થિર અવસ્થામાં', subject: 'PHYSICS', ncertClass: '11', chapter: 'Motion in a Straight Line' },
+  { english: 'Negligible', gujarati: 'અવગણ્ય', subject: 'GENERAL', ncertClass: '11-12', chapter: 'General Science' },
+  { english: 'Impulse', gujarati: 'આઘાત', subject: 'PHYSICS', ncertClass: '11', chapter: 'Laws of Motion' },
+  { english: 'Capacitor', gujarati: 'કેપેસિટર', subject: 'PHYSICS', ncertClass: '12', chapter: 'Electrostatic Potential and Capacitance' },
+  { english: 'Diode', gujarati: 'ડાયોડ', subject: 'PHYSICS', ncertClass: '12', chapter: 'Semiconductor Electronics' },
+  { english: 'Transistor', gujarati: 'ટ્રાન્ઝિસ્ટર', subject: 'PHYSICS', ncertClass: '12', chapter: 'Semiconductor Electronics' },
+  { english: 'Photon', gujarati: 'ફોટોન', subject: 'PHYSICS', ncertClass: '12', chapter: 'Dual Nature of Radiation and Matter' },
+  { english: 'Buffer', gujarati: 'બફર', subject: 'CHEMISTRY', ncertClass: '11', chapter: 'Equilibrium' },
+  { english: 'Chemical Displacement Reaction', gujarati: 'વિસ્થાપન પ્રક્રિયા', subject: 'CHEMISTRY', ncertClass: '10-11', chapter: 'Chemical Reactions' },
+  { english: 'Heredity', gujarati: 'આનુવંશિકતા', subject: 'BIOLOGY', ncertClass: '12', chapter: 'Principles of Inheritance and Variation' },
+  { english: 'Evolution', gujarati: 'ઉદ્વિકાસ', subject: 'BIOLOGY', ncertClass: '12', chapter: 'Evolution' },
 ];
